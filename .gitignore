@@ -31,8 +31,9 @@ yarn-error.log*
 .pnpm-debug.log*
 
 # local env files
-.env*.local
 .env
+.env.*
+!.env.example
 
 # vercel
 .vercel
@@ -46,3 +47,32 @@ next-env.d.ts
 .eslintcache
 .turbo
 .swc
+
+# python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# local runtime data & backups
+storage/*
+!storage/workspaces/
+storage/workspaces/*
+!storage/workspaces/.gitkeep
+infrastructure/chromadb/data/
+infrastructure/chromadb/data/*
+backups/
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+
+# playwright artifacts
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
