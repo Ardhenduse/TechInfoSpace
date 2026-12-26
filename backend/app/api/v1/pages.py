@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_client_ip, get_current_user
@@ -52,6 +52,33 @@ async def list_starred(
     """List pages starred by the current user."""
     return await page_service.list_starred_pages(
         db, user=current_user, workspace_id=workspace_id
+    )
+
+
+@router.post("/import", response_model=PageResponse, status_code=status.HTTP_201_CREATED)
+async def import_document_page(
+    request: Request,
+    space_id: UUID = Form(...),
+    file: UploadFile = File(...),
+    title: str | None = Form(default=None),
+    parent_id: UUID | None = Form(default=None),
+    page_status: str = Form(default="draft"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PageResponse:
+    """Parse PDF/DOCX/PPTX/XLSX/HTML/MD via Docling Server and create a Confluence page."""
+    data = await file.read()
+    return await page_service.import_document_as_page(
+        db,
+        user=current_user,
+        space_id=space_id,
+        filename=file.filename or "document.pdf",
+        mime_type=file.content_type or "application/octet-stream",
+        data=data,
+        title=title,
+        parent_id=parent_id,
+        status=page_status,
+        ip_address=get_client_ip(request),
     )
 
 

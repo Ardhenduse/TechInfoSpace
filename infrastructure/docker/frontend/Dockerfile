@@ -3,7 +3,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY frontend/tech-info-space-web/package*.json ./
-RUN npm ci
+RUN npm ci --legacy-peer-deps
 
 COPY frontend/tech-info-space-web/ ./
 ARG NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1

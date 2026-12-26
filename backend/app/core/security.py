@@ -55,6 +55,7 @@ def create_access_token(
         "email": email,
         "role": system_role,
         "type": "access",
+        "jti": secrets.token_hex(12),
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
     }

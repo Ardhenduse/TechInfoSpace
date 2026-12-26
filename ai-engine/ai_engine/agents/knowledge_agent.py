@@ -6,7 +6,12 @@ from typing import Any
 from google.adk.agents import LlmAgent
 
 
-def create_knowledge_agent(model: Any, tools: dict[str, Callable[..., Any]]) -> LlmAgent:
+def create_knowledge_agent(
+    model: Any,
+    tools: dict[str, Callable[..., Any]],
+    *,
+    before_tool_callback: Any | None = None,
+) -> LlmAgent:
     """Create the Google ADK Knowledge Retrieval specialist agent."""
     return LlmAgent(
         name="KnowledgeRetrievalAgent",
@@ -29,4 +34,5 @@ def create_knowledge_agent(model: Any, tools: dict[str, Callable[..., Any]]) -> 
             tools["search_pages"],
             tools["search_related_pages"],
         ],
+        before_tool_callback=before_tool_callback,
     )

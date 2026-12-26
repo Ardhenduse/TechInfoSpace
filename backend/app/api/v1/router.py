@@ -6,6 +6,7 @@ from app.api.v1 import (
     admin,
     auth,
     comments,
+    documents,
     indexing,
     pages,
     rovo,
@@ -21,6 +22,7 @@ api_v1_router.include_router(users.router)
 api_v1_router.include_router(workspaces.router)
 api_v1_router.include_router(spaces.router)
 api_v1_router.include_router(pages.router)
+api_v1_router.include_router(documents.router)
 api_v1_router.include_router(comments.router)
 api_v1_router.include_router(search.router)
 api_v1_router.include_router(indexing.router)

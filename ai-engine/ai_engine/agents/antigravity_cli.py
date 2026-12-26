@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 
 LlmCallFn = Callable[[str, str], Awaitable[str]]
 
@@ -11,13 +12,21 @@ LlmCallFn = Callable[[str, str], Awaitable[str]]
 def resolve_agy_executable(cli_bin: str = "agy") -> str:
     """Resolve the Antigravity CLI executable path or raise a descriptive error."""
     resolved = shutil.which(cli_bin)
-    if not resolved:
-        raise RuntimeError(
-            f"Antigravity CLI executable '{cli_bin}' was not found on PATH. "
-            "Install Antigravity CLI and authenticate interactively with `agy` "
-            "(Google AI Pro), or set LLM_PROVIDER=ollama."
-        )
-    return resolved
+    if resolved:
+        return resolved
+
+    if cli_bin in ("agy", "agy.exe"):
+        gemini_bin = Path.home() / ".gemini" / "bin"
+        for candidate_name in ("agy.exe", "agy", "agy.cmd"):
+            candidate = gemini_bin / candidate_name
+            if candidate.is_file():
+                return str(candidate)
+
+    raise RuntimeError(
+        f"Antigravity CLI executable '{cli_bin}' was not found on PATH. "
+        "Install Antigravity CLI (`agy`) and authenticate with `agy login`, "
+        "or set ANTIGRAVITY_CLI_BIN / LLM_PROVIDER=ollama."
+    )
 
 
 def format_chat_prompt(system_prompt: str, user_prompt: str) -> str:
@@ -60,7 +69,7 @@ class AntigravityCliTextGenerator:
 
     def _build_args(self, prompt: str) -> tuple[str, list[str]]:
         exe = resolve_agy_executable(self.cli_bin)
-        args = ["-p", prompt, "--output-format", "text"]
+        args = ["-p", prompt, "--disable-slash-commands", "--output-format", "text"]
         if self.model_name.strip():
             args.extend(["--model", self.model_name.strip()])
         return exe, args

@@ -18,6 +18,7 @@ class SearchHit(BaseModel):
     snippet: str
     score: float
     chunk_id: str | None = None
+    document_type: str = "page"
 
 
 class SearchResponse(BaseModel):

@@ -1,9 +1,20 @@
 """Configuration for the TechInfoSpace AI engine."""
 
+from pathlib import Path
 from urllib.parse import quote_plus, unquote
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+AI_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def resolve_storage_root(value: str, repo_root: Path = AI_REPO_ROOT) -> str:
+    """Resolve relative STORAGE_ROOT values against the repository root consistently."""
+    p = Path(value)
+    if p.is_absolute():
+        return str(p)
+    return str((repo_root / p).resolve())
 
 
 def normalize_database_url(value: str) -> str:
@@ -31,8 +42,14 @@ class AIEngineSettings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/TechInfoSpaceDB"
     redis_url: str = ""
+    vector_store_provider: str = "pgvector"
     chroma_host: str = "localhost"
     chroma_port: int = 8001
+
+    docling_base_url: str = "http://localhost:5001"
+    docling_timeout_seconds: float = 180.0
+    docling_do_ocr: bool = True
+    docling_api_key: str = ""
 
     ollama_base_url: str = "http://localhost:11434"
     ollama_llm_model: str = "gemma4:latest"
@@ -55,3 +72,9 @@ class AIEngineSettings(BaseSettings):
     def sanitize_database_url(cls, value: object) -> str:
         """Auto-encode unencoded '@' characters inside PostgreSQL passwords."""
         return normalize_database_url(str(value))
+
+    @field_validator("storage_root", mode="before")
+    @classmethod
+    def normalize_storage_root(cls, value: object) -> str:
+        """Keep relative storage paths anchored at the monorepo root."""
+        return resolve_storage_root(str(value))

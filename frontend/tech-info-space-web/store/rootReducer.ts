@@ -1,6 +1,7 @@
 import { combineReducers } from "@reduxjs/toolkit";
 import adminReducer from "@/store/slices/adminSlice";
 import authReducer from "@/store/slices/authSlice";
+import documentReducer from "@/store/slices/documentSlice";
 import editorReducer from "@/store/slices/editorSlice";
 import pageReducer from "@/store/slices/pageSlice";
 import rovoReducer from "@/store/slices/rovoSlice";
@@ -17,6 +18,7 @@ export const rootReducer = combineReducers({
   page: pageReducer,
   editor: editorReducer,
   search: searchReducer,
+  documents: documentReducer,
   rovo: rovoReducer,
   ui: uiReducer,
 });

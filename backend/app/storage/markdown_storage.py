@@ -212,6 +212,34 @@ class LocalFilesystemStorage:
             )
         return await asyncio.to_thread(path.read_bytes)
 
+    async def save_user_document(
+        self,
+        *,
+        user_id: UUID,
+        document_id: UUID,
+        filename: str,
+        data: bytes,
+    ) -> StoredAttachmentResult:
+        """Persist a private user-uploaded document under user_documents/<user_id>/."""
+        safe_name = sanitize_filename(filename)
+        rel_path = f"user_documents/{user_id}/{document_id}_{safe_name}"
+        target = self.resolve_safe_path(rel_path)
+        await asyncio.to_thread(self._atomic_write_bytes, target, data)
+        return StoredAttachmentResult(
+            storage_rel_path=rel_path,
+            sha256=compute_sha256(data),
+            byte_size=len(data),
+            sanitized_filename=safe_name,
+        )
+
+    async def delete_stored_file(self, storage_rel_path: str) -> bool:
+        """Safely delete a stored file from STORAGE_ROOT if it exists."""
+        path = self.resolve_safe_path(storage_rel_path)
+        if not path.exists():
+            return False
+        await asyncio.to_thread(path.unlink, True)
+        return True
+
     async def build_export_zip(
         self,
         *,

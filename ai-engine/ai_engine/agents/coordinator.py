@@ -18,7 +18,11 @@ from ai_engine.agents.documentation_agent import create_documentation_agent
 from ai_engine.agents.knowledge_agent import create_knowledge_agent
 from ai_engine.agents.page_agent import create_page_agent
 from ai_engine.agents.research_agent import create_research_agent
-from ai_engine.agents.tools.context import ToolExecutionContext, validate_citations
+from ai_engine.agents.tools.context import (
+    ToolExecutionContext,
+    build_adk_tenant_tool_guard,
+    validate_citations,
+)
 from ai_engine.agents.tools.rovo_tools import build_rovo_tools
 
 
@@ -35,14 +39,15 @@ def build_rovo_coordinator(
     model: Any,
     ctx: ToolExecutionContext,
 ) -> LlmAgent:
-    """Construct the 6-agent Google ADK hierarchy wired to authorized tools."""
+    """Construct the 6-agent Google ADK hierarchy wired to authorized, tenant-guarded tools."""
     tools = build_rovo_tools(ctx)
+    guard = build_adk_tenant_tool_guard(ctx)
 
-    knowledge = create_knowledge_agent(model, tools)
-    page_mgr = create_page_agent(model, tools)
-    docs_agent = create_documentation_agent(model, tools)
-    research = create_research_agent(model, tools)
-    admin = create_admin_agent(model, tools)
+    knowledge = create_knowledge_agent(model, tools, before_tool_callback=guard)
+    page_mgr = create_page_agent(model, tools, before_tool_callback=guard)
+    docs_agent = create_documentation_agent(model, tools, before_tool_callback=guard)
+    research = create_research_agent(model, tools, before_tool_callback=guard)
+    admin = create_admin_agent(model, tools, before_tool_callback=guard)
 
     return LlmAgent(
         name="RovoCoordinatorAgent",
@@ -61,6 +66,7 @@ def build_rovo_coordinator(
             tools["list_spaces"],
         ],
         sub_agents=[knowledge, page_mgr, docs_agent, research, admin],
+        before_tool_callback=guard,
     )
 
 
@@ -140,12 +146,17 @@ class RovoOrchestrator:
 
         search_res = await tools["hybrid_search"](query=user_message, top_k=6)
         for hit in search_res.get("hits", []):
+            hit_url = hit.get("url") or (
+                f"/documents?doc={hit['page_id']}"
+                if hit.get("document_type") == "user_document"
+                else f"/pages/{hit['page_id']}"
+            )
             context_blocks.append(
                 f'<document_chunk page_id="{hit["page_id"]}" '
                 f'title="{hit.get("page_title", "")}" '
                 f'section="{hit.get("heading_path", "")}" '
                 f'version="{hit.get("page_version", 1)}" '
-                f'url="/pages/{hit["page_id"]}">\n'
+                f'url="{hit_url}">\n'
                 f'{str(hit.get("snippet", ""))[:2000]}\n</document_chunk>'
             )
 
@@ -212,6 +223,15 @@ class RovoOrchestrator:
         context_page_id: str | None = None,
     ) -> AsyncIterator[RovoStreamEvent]:
         """Run Google ADK coordinator (or Antigravity CLI) and stream SSE events."""
+        try:
+            ctx.verify_token_identity()
+        except PermissionError as exc:
+            yield RovoStreamEvent(
+                event="error",
+                data={"code": "MULTI_TENANT_SECURITY_VIOLATION", "message": str(exc)},
+            )
+            return
+
         yield RovoStreamEvent(
             event="agent_status",
             data={"agent": "RovoCoordinatorAgent", "status": "Analyzing request..."},
@@ -225,11 +245,44 @@ class RovoOrchestrator:
             return
 
         coordinator = build_rovo_coordinator(model=self._build_model(), ctx=ctx)
+        app_name = f"techinfospace_rovo:{ctx.workspace_id}"
+        adk_user_id = f"{ctx.workspace_id}:{ctx.user_id}"
+        adk_session_id = f"{ctx.workspace_id}:{ctx.conversation_id}"
+
+        existing_session = await self._session_service.get_session(
+            app_name=app_name,
+            user_id=adk_user_id,
+            session_id=adk_session_id,
+        )
+        if existing_session is None:
+            await self._session_service.create_session(
+                app_name=app_name,
+                user_id=adk_user_id,
+                session_id=adk_session_id,
+                state={
+                    "tenant_id": str(ctx.workspace_id),
+                    "user_id": str(ctx.user_id),
+                    "token_jti": str(ctx.token_claims.get("jti", "")),
+                },
+            )
+        elif (
+            existing_session.state.get("tenant_id") != str(ctx.workspace_id)
+            or existing_session.state.get("user_id") != str(ctx.user_id)
+        ):
+            yield RovoStreamEvent(
+                event="error",
+                data={
+                    "code": "MULTI_TENANT_SECURITY_VIOLATION",
+                    "message": "ADK session state does not match authenticated tenant/user.",
+                },
+            )
+            return
+
         runner = Runner(
-            app_name="techinfospace_rovo",
+            app_name=app_name,
             agent=coordinator,
             session_service=self._session_service,
-            auto_create_session=True,
+            auto_create_session=False,
         )
 
         prompt_text = user_message
@@ -247,8 +300,8 @@ class RovoOrchestrator:
 
         try:
             async for adk_event in runner.run_async(
-                user_id=str(ctx.user_id),
-                session_id=str(ctx.conversation_id),
+                user_id=adk_user_id,
+                session_id=adk_session_id,
                 new_message=new_message,
                 run_config=RunConfig(streaming_mode=StreamingMode.SSE),
             ):

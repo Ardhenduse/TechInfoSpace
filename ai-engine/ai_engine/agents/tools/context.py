@@ -55,14 +55,26 @@ class ToolExecutionContext:
     conversation_id: UUID
     correlation_id: str
     backend: RovoBackendAdapter
+    access_token: str | None = None
+    token_claims: dict[str, Any] = field(default_factory=dict)
     citations: dict[str, CitationRecord] = field(default_factory=dict)
     pending_actions: list[dict[str, Any]] = field(default_factory=list)
     tool_trace: list[dict[str, Any]] = field(default_factory=list)
+
+    def verify_token_identity(self) -> None:
+        """Validate that attached JWT claims (when present) match ctx.user_id."""
+        if not self.token_claims:
+            return
+        sub = str(self.token_claims.get("sub", ""))
+        if sub != str(self.user_id):
+            raise PermissionError("Access token subject does not match execution context user.")
 
     def record_citation(self, item: dict[str, Any]) -> None:
         pid = str(item.get("page_id", ""))
         if not pid:
             return
+        doc_type = str(item.get("document_type") or "page")
+        default_url = f"/documents?doc={pid}" if doc_type == "user_document" else f"/pages/{pid}"
         self.citations[pid] = CitationRecord(
             page_id=pid,
             space_id=str(item.get("space_id", "")),
@@ -70,12 +82,46 @@ class ToolExecutionContext:
             section_title=str(item.get("section_title") or item.get("page_title") or ""),
             heading_path=str(item.get("heading_path") or item.get("page_title") or ""),
             page_version=int(item.get("page_version") or item.get("version") or 1),
-            url=f"/pages/{pid}",
+            url=str(item.get("url") or default_url),
             score=float(item.get("score") or 1.0),
         )
 
     def record_tool_call(self, tool_name: str, status: str, detail: str = "") -> None:
         self.tool_trace.append({"tool": tool_name, "status": status, "detail": detail})
+
+
+def build_adk_tenant_tool_guard(ctx: ToolExecutionContext):
+    """Build an ADK before_tool_callback enforcing strict multi-tenant and token isolation."""
+
+    async def _guard_tool_execution(
+        tool: Any,
+        args: dict[str, Any],
+        tool_context: Any,
+    ) -> dict[str, Any] | None:
+        tool_name = getattr(tool, "name", "unknown_tool")
+        try:
+            ctx.verify_token_identity()
+            state = getattr(tool_context, "state", {}) or {}
+            if state.get("tenant_id") != str(ctx.workspace_id):
+                raise PermissionError("ADK session tenant_id does not match workspace.")
+            if state.get("user_id") != str(ctx.user_id):
+                raise PermissionError("ADK session user_id does not match authenticated user.")
+
+            checker = getattr(ctx.backend, "assert_in_tenant", None)
+            if callable(checker) and isinstance(args, dict):
+                if args.get("space_id"):
+                    await checker(resource_type="space", resource_id=str(args["space_id"]))
+                if args.get("parent_id"):
+                    await checker(resource_type="page", resource_id=str(args["parent_id"]))
+                for key in ("page_id", "page_id_a", "page_id_b"):
+                    if args.get(key):
+                        await checker(resource_type="page", resource_id=str(args[key]))
+        except Exception as exc:
+            ctx.record_tool_call(tool_name, "blocked", str(exc))
+            return {"error": f"MULTI_TENANT_SECURITY_VIOLATION: {exc}"}
+        return None
+
+    return _guard_tool_execution
 
 
 def validate_citations(

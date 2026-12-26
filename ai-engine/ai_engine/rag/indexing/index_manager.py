@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import DateTime, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ai_engine.embeddings.provider import embed_documents_for_tenant
 from ai_engine.rag.indexing.indexing_service import IndexingService, compute_sha256_str
 from ai_engine.rag.ingestion.chunker import chunk_markdown
 from ai_engine.rag.vector_store.base import VectorRecord
@@ -110,8 +111,10 @@ class BlueGreenIndexManager:
                 is_restricted_page=bool(p.is_restricted),
             )
             if chunks:
-                vectors = await indexing_service.embedding_provider.embed_documents(
-                    [c.text for c in chunks]
+                vectors = await embed_documents_for_tenant(
+                    indexing_service.embedding_provider,
+                    [c.text for c in chunks],
+                    tenant_id=str(wid),
                 )
                 records = [
                     VectorRecord(

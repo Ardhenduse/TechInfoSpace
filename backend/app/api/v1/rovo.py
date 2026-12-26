@@ -34,8 +34,9 @@ async def chat_stream(
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
     """Stream Rovo multi-agent responses via Server-Sent Events (SSE)."""
+    conv = await rovo_service.prepare_rovo_chat_session(db, user=current_user, payload=payload)
     generator = rovo_service.stream_rovo_chat(
-        db, user=current_user, payload=payload, request=request
+        db, user=current_user, payload=payload, request=request, conv=conv
     )
     return StreamingResponse(
         generator,

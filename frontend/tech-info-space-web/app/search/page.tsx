@@ -127,7 +127,11 @@ function SearchInner() {
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between gap-2">
                   <Link
-                    href={`/pages/${hit.page_id}`}
+                    href={
+                      hit.document_type === "user_document"
+                        ? `/documents?doc=${hit.page_id}`
+                        : `/pages/${hit.page_id}`
+                    }
                     className="flex items-center gap-2 text-base font-semibold text-blue-600 hover:underline dark:text-blue-400"
                   >
                     <FileText className="h-4 w-4" />

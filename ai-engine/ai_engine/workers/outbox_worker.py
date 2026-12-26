@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID
 
 import asyncpg
+import httpx
 from sqlalchemy import DateTime, Uuid, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -16,7 +17,8 @@ from ai_engine.config import AIEngineSettings
 from ai_engine.embeddings.cache import build_embedding_cache
 from ai_engine.embeddings.ollama_provider import OllamaEmbeddingProvider
 from ai_engine.rag.indexing.indexing_service import IndexingService
-from ai_engine.rag.vector_store.chroma_store import ChromaVectorStore
+from ai_engine.rag.ingestion.docling_client import DoclingHttpParser
+from ai_engine.rag.vector_store.factory import build_vector_store
 from ai_engine.workers.dispatcher import DispatchedJob
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,47 @@ def _parse_payload(raw: Any) -> dict[str, Any]:
 
 def _as_uuid(val: Any) -> UUID:
     return val if isinstance(val, UUID) else UUID(str(val))
+
+
+def _format_job_error(exc: Exception) -> str:
+    """Include target HTTP request URL when an httpx transport error occurs."""
+    msg = str(exc) or exc.__class__.__name__
+    if isinstance(exc, httpx.RequestError):
+        req = getattr(exc, "request", None)
+        if req is not None:
+            return f"{msg} (url={req.url})"
+    return msg
+
+
+async def _warn_unreachable_dependencies(
+    *,
+    ollama_base_url: str,
+    docling_parser: DoclingHttpParser,
+) -> None:
+    """Log startup warnings when Ollama embeddings or Docling parser are offline."""
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(f"{ollama_base_url.rstrip('/')}/api/tags")
+            if resp.status_code >= 400:
+                logger.warning(
+                    "Ollama returned HTTP %s at %s — embedding jobs will retry until healthy.",
+                    resp.status_code,
+                    ollama_base_url,
+                )
+    except Exception as exc:
+        logger.warning(
+            "Ollama is not reachable at %s (%s) — start Ollama ('ollama serve' or Ollama app) "
+            "for indexing embeddings.",
+            ollama_base_url,
+            exc,
+        )
+
+    if not await docling_parser.health():
+        logger.warning(
+            "Docling server is not reachable at %s — binary uploads (PDF/DOCX/etc.) require "
+            "'docker compose up -d docling'.",
+            docling_parser.base_url,
+        )
 
 
 class OutboxWorker:
@@ -213,6 +256,7 @@ class OutboxWorker:
                     await self.mark_completed(db, job.job_id)
                     await db.commit()
                 except Exception as exc:
+                    err_msg = _format_job_error(exc)
                     await db.rollback()
                     async with self.session_factory() as err_db:
                         await self.mark_failed(
@@ -220,10 +264,10 @@ class OutboxWorker:
                             job_id=job.job_id,
                             attempts=job.attempts,
                             max_attempts=job.max_attempts,
-                            error=str(exc),
+                            error=err_msg,
                         )
                         await err_db.commit()
-                    logger.exception("Outbox job %s failed: %s", job.job_id, exc)
+                    logger.exception("Outbox job %s failed: %s", job.job_id, err_msg)
         return len(jobs)
 
 
@@ -241,12 +285,23 @@ async def run_worker_forever(settings: AIEngineSettings | None = None) -> None:
         timeout_seconds=cfg.ollama_timeout_seconds,
         cache=cache,
     )
-    vector_store = ChromaVectorStore(host=cfg.chroma_host, port=cfg.chroma_port)
+    vector_store = build_vector_store(
+        provider=cfg.vector_store_provider,
+        session_factory=session_factory,
+        chroma_host=cfg.chroma_host,
+        chroma_port=cfg.chroma_port,
+    )
     indexing = IndexingService(
         storage_root=cfg.storage_root,
         embedding_provider=embedder,
         vector_store=vector_store,
         redis_url=cfg.redis_url or None,
+        docling_parser=DoclingHttpParser(
+            base_url=cfg.docling_base_url,
+            timeout_seconds=cfg.docling_timeout_seconds,
+            do_ocr=cfg.docling_do_ocr,
+            api_key=cfg.docling_api_key or None,
+        ),
     )
     worker = OutboxWorker(
         session_factory=session_factory,
@@ -271,6 +326,10 @@ async def run_worker_forever(settings: AIEngineSettings | None = None) -> None:
 
     listener_task = asyncio.create_task(_listen_loop())
     logger.info("OutboxWorker started (%s)", worker.worker_id)
+    await _warn_unreachable_dependencies(
+        ollama_base_url=cfg.ollama_base_url,
+        docling_parser=indexing.docling_parser,
+    )
     try:
         while True:
             processed = await worker.run_batch()

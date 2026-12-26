@@ -31,6 +31,7 @@ from app.services.acl_service import (
     require_space_role,
     require_workspace_role,
     resolve_page_access,
+    verify_space_in_workspace,
 )
 
 _llm_override: LlmCallFn | None = None
@@ -65,6 +66,12 @@ async def summarize_knowledge(
     if payload.page_ids:
         for pid in payload.page_ids[:15]:
             page = await page_service.get_page(db, user=user, page_id=pid)
+            if page.workspace_id != payload.workspace_id:
+                raise AppError(
+                    status_code=404,
+                    code="PAGE_NOT_FOUND",
+                    message="Page not found in target workspace.",
+                )
             docs.append(
                 {
                     "page_id": str(page.id),
@@ -75,6 +82,9 @@ async def summarize_knowledge(
                 }
             )
     elif payload.space_id is not None:
+        await verify_space_in_workspace(
+            db, space_id=payload.space_id, workspace_id=payload.workspace_id
+        )
         await require_space_role(db, user=user, space_id=payload.space_id)
         rows = list(
             (
@@ -124,6 +134,10 @@ async def generate_draft(
 ) -> RovoAuthoringResponse:
     """Generate a Markdown draft grounded in accessible RAG context and optionally persist draft."""
     await require_workspace_role(db, user=user, workspace_id=payload.workspace_id)
+    if payload.space_id is not None:
+        await verify_space_in_workspace(
+            db, space_id=payload.space_id, workspace_id=payload.workspace_id
+        )
     search_res = await search_service.search_workspace(
         db,
         user=user,
@@ -193,6 +207,10 @@ async def run_multistep_workflow(
 ) -> RovoAuthoringResponse:
     """Execute multi-step research + synthesis + optional draft creation workflow."""
     await require_workspace_role(db, user=user, workspace_id=payload.workspace_id)
+    if payload.space_id is not None:
+        await verify_space_in_workspace(
+            db, space_id=payload.space_id, workspace_id=payload.workspace_id
+        )
     steps = ["1. Search workspace documentation"]
 
     search_res = await search_service.search_workspace(

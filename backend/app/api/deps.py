@@ -25,10 +25,11 @@ def get_client_ip(request: Request) -> str | None:
 
 
 async def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Validate Bearer JWT and return the active User record."""
+    """Validate Bearer JWT, attach verified token/claims on request.state, and return User."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise AppError(
             status_code=401,
@@ -53,6 +54,8 @@ async def get_current_user(
             code="ACCOUNT_UNAVAILABLE",
             message="Authenticated user is inactive or missing.",
         )
+    request.state.access_token = credentials.credentials
+    request.state.token_claims = payload
     return user
 
 

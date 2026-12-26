@@ -8,6 +8,7 @@ export interface SearchHit {
   snippet: string;
   score: number;
   chunk_id?: string | null;
+  document_type?: string;
 }
 
 export interface SearchResponse {

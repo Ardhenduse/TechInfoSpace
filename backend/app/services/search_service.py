@@ -8,18 +8,20 @@ from ai_engine.rag.retrieval.hybrid_retriever import HybridRetriever
 from ai_engine.rag.retrieval.reranker import CrossEncoderReranker
 from ai_engine.rag.retrieval.semantic_retriever import SemanticRetriever
 from ai_engine.rag.vector_store.base import VectorStore
-from ai_engine.rag.vector_store.chroma_store import ChromaVectorStore
+from ai_engine.rag.vector_store.factory import build_vector_store
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.database.connection import get_session_factory
 from app.database.models.page import Page
 from app.database.models.user import User
 from app.schemas.search import SearchHit, SearchResponse
 from app.services.acl_service import (
-    filter_readable_page_ids,
+    filter_readable_rag_ids,
     require_workspace_role,
     resolve_page_access,
+    verify_space_in_workspace,
 )
 
 _vector_store_override: VectorStore | None = None
@@ -47,8 +49,11 @@ def _build_embedder_and_store() -> tuple[OllamaEmbeddingProvider, VectorStore]:
         model_name=settings.ollama_embed_model,
         cache=build_embedding_cache(settings.redis_url),
     )
-    store = _vector_store_override or ChromaVectorStore(
-        host=settings.chroma_host, port=settings.chroma_port
+    store = _vector_store_override or build_vector_store(
+        provider=settings.vector_store_provider,
+        session_factory=get_session_factory(),
+        chroma_host=settings.chroma_host,
+        chroma_port=settings.chroma_port,
     )
     return embedder, store
 
@@ -88,6 +93,8 @@ async def search_workspace(
 ) -> SearchResponse:
     """Execute permission-aware hybrid, semantic, or keyword search."""
     await require_workspace_role(db, user=user, workspace_id=workspace_id)
+    if space_id is not None:
+        await verify_space_in_workspace(db, space_id=space_id, workspace_id=workspace_id)
     cleaned = query.strip()
     if not cleaned:
         return SearchResponse(query=query, mode=mode, total=0, hits=[])
@@ -126,13 +133,16 @@ async def search_workspace(
         return SearchResponse(query=cleaned, mode=mode, total=len(hits), hits=hits)
 
     async def _acl_filter(page_ids: list[UUID]) -> set[UUID]:
-        return await filter_readable_page_ids(db, user=user, page_ids=page_ids)
+        return await filter_readable_rag_ids(
+            db, user=user, resource_ids=page_ids, workspace_id=workspace_id
+        )
 
     if mode == "semantic":
         chunks = await get_semantic_retriever().search(
             db,
             query=cleaned,
             workspace_id=workspace_id,
+            user_id=user.id,
             space_id=space_id,
             acl_filter=_acl_filter,
             top_k=limit,
@@ -160,6 +170,7 @@ async def search_workspace(
             snippet=c.text[:400],
             score=round(c.score, 4),
             chunk_id=c.chunk_id,
+            document_type=str(c.metadata.get("document_type", "page")),
         )
         for c in chunks
     ]

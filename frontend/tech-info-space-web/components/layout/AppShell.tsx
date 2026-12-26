@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  FileUp,
   FolderKanban,
   Home,
   LayoutTemplate,
@@ -166,6 +167,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           >
             <Bot className="h-4 w-4 shrink-0" />
             {!sidebarCollapsed && <span>Rovo AI</span>}
+          </Link>
+
+          <Link
+            href="/documents"
+            className={cn(
+              "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+              pathname === "/documents"
+                ? "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800",
+            )}
+          >
+            <FileUp className="h-4 w-4 shrink-0" />
+            {!sidebarCollapsed && <span>My Documents</span>}
           </Link>
 
           <Link

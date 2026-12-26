@@ -3,11 +3,12 @@
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
 from ai_engine.rag.indexing.indexing_service import IndexingService, compute_sha256_str
 from ai_engine.rag.retrieval.semantic_retriever import SemanticRetriever
 from ai_engine.rag.vector_store.base import InMemoryVectorStore
-from ai_engine.workers.outbox_worker import OutboxWorker
+from ai_engine.workers.outbox_worker import OutboxWorker, _format_job_error
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -165,4 +166,44 @@ async def test_outbox_worker_indexing_idempotency_acl_and_deletion(tmp_path: Pat
         await db.commit()
 
     assert await vstore.count("techinfospace_v1_embeddinggemma_2_latest") == 1
+    await engine.dispose()
+
+
+def test_format_job_error_includes_request_url() -> None:
+    req = httpx.Request("POST", "http://localhost:11434/api/embed")
+    exc = httpx.ConnectError("All connection attempts failed", request=req)
+    formatted = _format_job_error(exc)
+    assert "All connection attempts failed" in formatted
+    assert "http://localhost:11434/api/embed" in formatted
+
+
+@pytest.mark.asyncio
+async def test_ensure_active_index_version_handles_conflict(tmp_path: Path) -> None:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    await _init_sqlite_schema(engine)
+    factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+
+    async with factory() as db:
+        # Simulate an inactive/concurrent pre-existing row for the same index_version key
+        await db.execute(
+            text(
+                "INSERT INTO rag_index_versions "
+                "(index_version, embedding_model, embedding_dim, chroma_collection, "
+                "status, is_active, document_count, chunk_count, activated_at, created_at) "
+                "VALUES ('v1_embeddinggemma_2_latest', 'embeddinggemma-2:latest', 3, "
+                "'techinfospace_v1_embeddinggemma_2_latest', 'inactive', 0, 0, 0, "
+                "'2026-12-26', '2026-12-26')"
+            )
+        )
+        await db.commit()
+
+    indexing = IndexingService(
+        storage_root=tmp_path / "storage",
+        embedding_provider=FakeEmbeddingProvider(),
+        vector_store=InMemoryVectorStore(),
+    )
+    async with factory() as db:
+        ver, col = await indexing.ensure_active_index_version(db)
+        assert ver == "v1_embeddinggemma_2_latest"
+        assert col == "techinfospace_v1_embeddinggemma_2_latest"
     await engine.dispose()

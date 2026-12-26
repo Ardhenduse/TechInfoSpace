@@ -11,6 +11,7 @@
 #>
 param(
     [switch]$NoReload,
+    [switch]$WithDocling,
     [switch]$WithChroma
 )
 
@@ -39,11 +40,21 @@ if (-not (Test-Path $EnvFile)) {
     Write-Warning "Root .env file not found at '$EnvFile'. Copy .env.example to .env and configure TechInfoSpaceDB credentials."
 }
 
-if ($WithChroma) {
-    Write-Host "Starting ChromaDB container via Docker Compose..."
+if ($WithDocling) {
+    Write-Host "Starting Docling HTTP server container via Docker Compose..."
     Push-Location $RootDir
     try {
-        docker compose up -d chromadb
+        docker compose up -d docling
+    } finally {
+        Pop-Location
+    }
+}
+
+if ($WithChroma) {
+    Write-Host "Starting optional ChromaDB container via Docker Compose..."
+    Push-Location $RootDir
+    try {
+        docker compose --profile chroma up -d chromadb
     } finally {
         Pop-Location
     }

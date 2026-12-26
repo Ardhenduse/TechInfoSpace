@@ -17,8 +17,11 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.core.logging import correlation_id_ctx
 from app.database.models.page import Page
+from app.database.models.rag import RagVectorChunk
 from app.database.models.rovo import RovoConversation, RovoMessage, RovoPendingAction
+from app.database.models.space import Space
 from app.database.models.user import User
+from app.database.models.user_document import UserDocument
 from app.schemas.page import PageCreateRequest, PageUpdateRequest
 from app.schemas.rovo import (
     RovoChatRequest,
@@ -76,10 +79,40 @@ class BackendRovoAdapter:
         self.workspace_id = workspace_id
         self.conversation_id = conversation_id
 
+    async def assert_in_tenant(self, *, resource_type: str, resource_id: str) -> None:
+        """Enforce that any ADK-referenced space, page, or user document belongs to this tenant."""
+        rid = UUID(resource_id)
+        if resource_type == "space":
+            space = await self.db.get(Space, rid)
+            if space is None or space.workspace_id != self.workspace_id:
+                raise PermissionError(f"Space {resource_id} is outside tenant {self.workspace_id}.")
+            return
+        if resource_type == "page":
+            page = await self.db.get(Page, rid)
+            if page is not None:
+                if page.workspace_id != self.workspace_id or page.deleted_at is not None:
+                    raise PermissionError(
+                        f"Page {resource_id} is outside tenant {self.workspace_id}."
+                    )
+                return
+            doc = await self.db.scalar(
+                select(UserDocument).where(
+                    UserDocument.id == rid,
+                    UserDocument.workspace_id == self.workspace_id,
+                    UserDocument.user_id == self.user.id,
+                )
+            )
+            if doc is None:
+                raise PermissionError(
+                    f"Resource {resource_id} is inaccessible in tenant {self.workspace_id}."
+                )
+
     async def search_pages(
         self, *, query: str, space_id: str | None, limit: int, mode: str
     ) -> list[dict[str, Any]]:
         sid = UUID(space_id) if space_id else None
+        if sid is not None:
+            await self.assert_in_tenant(resource_type="space", resource_id=str(sid))
         res = await search_service.search_workspace(
             self.db,
             user=self.user,
@@ -99,23 +132,64 @@ class BackendRovoAdapter:
                 "page_version": h.page_version,
                 "snippet": h.snippet,
                 "score": h.score,
+                "document_type": h.document_type,
+                "url": (
+                    f"/documents?doc={h.page_id}"
+                    if h.document_type == "user_document"
+                    else f"/pages/{h.page_id}"
+                ),
             }
             for h in res.hits
         ]
 
     async def get_page(self, *, page_id: str) -> dict[str, Any]:
-        page = await page_service.get_page(self.db, user=self.user, page_id=UUID(page_id))
-        return {
-            "page_id": str(page.id),
-            "space_id": str(page.space_id),
-            "title": page.title,
-            "version": page.version,
-            "status": page.status,
-            "content_md": page.content_md,
-            "labels": page.labels,
-        }
+        pid = UUID(page_id)
+        await self.assert_in_tenant(resource_type="page", resource_id=page_id)
+        try:
+            page = await page_service.get_page(self.db, user=self.user, page_id=pid)
+            return {
+                "page_id": str(page.id),
+                "space_id": str(page.space_id),
+                "title": page.title,
+                "version": page.version,
+                "status": page.status,
+                "content_md": page.content_md,
+                "labels": page.labels,
+            }
+        except AppError as exc:
+            if exc.status_code != 404:
+                raise
+            doc = await self.db.scalar(
+                select(UserDocument).where(
+                    UserDocument.id == pid,
+                    UserDocument.workspace_id == self.workspace_id,
+                    UserDocument.user_id == self.user.id,
+                )
+            )
+            if doc is None:
+                raise
+            chunk_rows = list(
+                (
+                    await self.db.scalars(
+                        select(RagVectorChunk.chunk_text).where(
+                            RagVectorChunk.page_id == str(doc.id),
+                            RagVectorChunk.document_type == "user_document",
+                        )
+                    )
+                ).all()
+            )
+            return {
+                "page_id": str(doc.id),
+                "space_id": str(doc.user_id),
+                "title": doc.filename,
+                "version": 1,
+                "status": doc.status,
+                "content_md": "\n\n".join(chunk_rows),
+                "labels": ["private_document"],
+            }
 
     async def get_page_metadata(self, *, page_id: str) -> dict[str, Any]:
+        await self.assert_in_tenant(resource_type="page", resource_id=page_id)
         page, _ = await require_page_read(self.db, user=self.user, page_id=UUID(page_id))
         return {
             "page_id": str(page.id),
@@ -128,6 +202,7 @@ class BackendRovoAdapter:
         }
 
     async def get_page_history(self, *, page_id: str, limit: int) -> list[dict[str, Any]]:
+        await self.assert_in_tenant(resource_type="page", resource_id=page_id)
         rows = await page_service.list_page_history(
             self.db, user=self.user, page_id=UUID(page_id)
         )
@@ -182,6 +257,7 @@ class BackendRovoAdapter:
         )
         if page_id is None:
             return {"workspace_role": ws_role, "system_role": self.user.system_role}
+        await self.assert_in_tenant(resource_type="page", resource_id=page_id)
         page, access = await require_page_read(self.db, user=self.user, page_id=UUID(page_id))
         return {
             "workspace_role": ws_role,
@@ -192,6 +268,7 @@ class BackendRovoAdapter:
         }
 
     async def search_related_pages(self, *, page_id: str, top_k: int) -> list[dict[str, Any]]:
+        await self.assert_in_tenant(resource_type="page", resource_id=page_id)
         seed = await page_service.get_page(self.db, user=self.user, page_id=UUID(page_id))
         hits = await self.search_pages(
             query=f"{seed.title} {seed.content_md[:300]}",
@@ -204,6 +281,9 @@ class BackendRovoAdapter:
     async def create_page_draft(
         self, *, space_id: str, title: str, content_md: str, parent_id: str | None
     ) -> dict[str, Any]:
+        await self.assert_in_tenant(resource_type="space", resource_id=space_id)
+        if parent_id:
+            await self.assert_in_tenant(resource_type="page", resource_id=parent_id)
         created = await page_service.create_page(
             self.db,
             user=self.user,
@@ -233,6 +313,7 @@ class BackendRovoAdapter:
         expected_version: int,
     ) -> dict[str, Any]:
         pid = UUID(page_id)
+        await self.assert_in_tenant(resource_type="page", resource_id=page_id)
         await require_page_edit(self.db, user=self.user, page_id=pid)
         current = await page_service.get_page(self.db, user=self.user, page_id=pid)
         new_content = content_md if content_md is not None else current.content_md
@@ -271,6 +352,7 @@ class BackendRovoAdapter:
 
     async def stage_page_delete(self, *, page_id: str) -> dict[str, Any]:
         pid = UUID(page_id)
+        await self.assert_in_tenant(resource_type="page", resource_id=page_id)
         page, _ = await require_page_admin(self.db, user=self.user, page_id=pid)
         action = RovoPendingAction(
             workspace_id=self.workspace_id,
@@ -298,15 +380,22 @@ def _format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
 
 
-async def stream_rovo_chat(
+async def prepare_rovo_chat_session(
     db: AsyncSession,
     *,
     user: User,
     payload: RovoChatRequest,
-    request: Request,
-) -> AsyncIterator[str]:
-    """Create/append conversation, run RovoOrchestrator SSE stream, and persist result."""
+) -> RovoConversation:
+    """Validate workspace/context/conversation tenant boundaries and persist user message."""
     await require_workspace_role(db, user=user, workspace_id=payload.workspace_id)
+    if payload.context_page_id is not None:
+        ctx_page, _ = await require_page_read(db, user=user, page_id=payload.context_page_id)
+        if ctx_page.workspace_id != payload.workspace_id:
+            raise AppError(
+                status_code=404,
+                code="PAGE_NOT_FOUND",
+                message="Context page not found in target workspace.",
+            )
 
     if payload.conversation_id is not None:
         conv = await db.get(RovoConversation, payload.conversation_id)
@@ -336,6 +425,20 @@ async def stream_rovo_chat(
     db.add(user_msg)
     await db.commit()
     await db.refresh(conv)
+    return conv
+
+
+async def stream_rovo_chat(
+    db: AsyncSession,
+    *,
+    user: User,
+    payload: RovoChatRequest,
+    request: Request,
+    conv: RovoConversation | None = None,
+) -> AsyncIterator[str]:
+    """Run RovoOrchestrator SSE stream for a validated conversation and persist result."""
+    if conv is None:
+        conv = await prepare_rovo_chat_session(db, user=user, payload=payload)
 
     adapter = BackendRovoAdapter(
         db=db, user=user, workspace_id=payload.workspace_id, conversation_id=conv.id
@@ -346,6 +449,8 @@ async def stream_rovo_chat(
         conversation_id=conv.id,
         correlation_id=correlation_id_ctx.get("-"),
         backend=adapter,
+        access_token=getattr(request.state, "access_token", None),
+        token_claims=dict(getattr(request.state, "token_claims", {}) or {}),
     )
     orchestrator = get_orchestrator()
     settings = get_settings()
@@ -446,6 +551,13 @@ async def confirm_pending_action(
         return {"confirmation_id": str(action.id), "status": "rejected"}
 
     if action.action_type == "update_page" and action.target_page_id:
+        target_page = await db.get(Page, action.target_page_id)
+        if target_page is None or target_page.workspace_id != action.workspace_id:
+            raise AppError(
+                status_code=404,
+                code="PAGE_NOT_FOUND",
+                message="Target page not found in workspace.",
+            )
         updated = await page_service.update_page(
             db,
             user=user,
@@ -477,6 +589,13 @@ async def confirm_pending_action(
         }
 
     if action.action_type == "delete_page" and action.target_page_id:
+        target_page = await db.get(Page, action.target_page_id)
+        if target_page is None or target_page.workspace_id != action.workspace_id:
+            raise AppError(
+                status_code=404,
+                code="PAGE_NOT_FOUND",
+                message="Target page not found in workspace.",
+            )
         await page_service.delete_page(
             db, user=user, page_id=action.target_page_id, ip_address=ip_address
         )

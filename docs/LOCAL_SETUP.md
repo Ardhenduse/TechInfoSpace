@@ -10,11 +10,12 @@ This guide covers running **TechInfoSpace** locally on Windows/macOS/Linux using
 | :--- | :--- | :--- |
 | Python | 3.12+ (verified on 3.13) | FastAPI backend & AI engine |
 | Node.js & npm | Node 20+ / npm 10+ | Next.js frontend (`frontend/tech-info-space-web`) |
-| PostgreSQL | 16+ with DB `TechInfoSpaceDB` | System of record + transactional outbox |
+| PostgreSQL | 16+ with DB `TechInfoSpaceDB` + `vector` extension | System of record, transactional outbox, and `pgvector` RAG store |
 | Ollama | Local server (`http://localhost:11434`) | `gemma4:latest` (LLM) & `embeddinggemma-2:latest` (embeddings) |
+| Docling Server | `hwdsl2/docling-server:latest` (`http://localhost:5001`) | HTTP PDF/DOCX/PPTX/XLSX/OCR document-to-Markdown parser |
 | Redis | Optional (`redis://localhost:6379/0`) | Optional distributed rate limiting & embedding cache (falls back to in-memory when `REDIS_URL` is empty) |
 | Antigravity CLI (`agy`) | Optional (`LLM_PROVIDER=antigravity_cli`) | Optional Google AI Pro LLM calling (`gemini-4-hydrogen` / `neon` / `carbon`) keeping Ollama embeddings untouched — see [ANTIGRAVITY_LLM_SETUP.md](ANTIGRAVITY_LLM_SETUP.md) |
-| ChromaDB | 0.6.3 (`http://localhost:8001`) or embedded persistent store | Vector similarity search |
+| ChromaDB | Optional (`--profile chroma`, `http://localhost:8001`) | Optional external vector store when `VECTOR_STORE_PROVIDER=chroma` |
 | Docker Desktop | Optional (for Redis, ChromaDB, Prometheus/Grafana, or full compose) | Container orchestration |
 
 ---
@@ -36,7 +37,9 @@ Key environment variables (defined in `.env.example` and `backend/app/core/confi
 - `OLLAMA_LLM_MODEL=gemma4:latest`
 - `OLLAMA_EMBED_MODEL=embeddinggemma-2:latest`
 - `REDIS_URL=` (optional; leave empty to use in-memory cache and rate limiting)
-- `CHROMA_HOST=localhost` / `CHROMA_PORT=8001` / `CHROMA_PERSIST_DIR=./infrastructure/chromadb/data`
+- `VECTOR_STORE_PROVIDER=pgvector` (`pgvector` in `TechInfoSpaceDB` | `chroma`)
+- `DOCLING_BASE_URL=http://localhost:5001` (`hwdsl2/docling-server:latest`)
+- `CHROMA_HOST=localhost` / `CHROMA_PORT=8001` / `CHROMA_PERSIST_DIR=./infrastructure/chromadb/data` (only used when `VECTOR_STORE_PROVIDER=chroma`)
 - `STORAGE_ROOT=./storage`
 - `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1`
 
@@ -87,15 +90,15 @@ To launch all 3 applications (FastAPI backend, AI outbox worker, and Next.js fro
 
 ```powershell
 .\scripts\start_all.ps1
-# Pass -WithChroma to also start the ChromaDB Docker container first:
-.\scripts\start_all.ps1 -WithChroma
+# Pass -WithDocling to start `hwdsl2/docling-server:latest` via Docker Compose first:
+.\scripts\start_all.ps1 -WithDocling
 ```
 
 Or start each service manually:
 
-1. **Start ChromaDB** (via Docker; Redis is optional via `--profile redis`):
+1. **Start Docling Server** (for PDF/Office document parsing):
    ```powershell
-   docker compose up -d chromadb
+   docker compose up -d docling
    ```
 2. **Start FastAPI Backend**:
    ```powershell

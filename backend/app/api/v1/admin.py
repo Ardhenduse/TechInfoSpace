@@ -7,14 +7,15 @@ from ai_engine.embeddings.ollama_provider import OllamaEmbeddingProvider
 from ai_engine.rag.indexing.index_manager import BlueGreenIndexManager
 from ai_engine.rag.indexing.indexing_service import IndexingService
 from ai_engine.rag.indexing.reconciliation import ReconciliationService
-from ai_engine.rag.vector_store.chroma_store import ChromaVectorStore
+from ai_engine.rag.ingestion.docling_client import DoclingHttpParser
+from ai_engine.rag.vector_store.factory import build_vector_store
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_system_admin
 from app.core.config import get_settings
-from app.database.connection import get_db
+from app.database.connection import get_db, get_session_factory
 from app.database.models.outbox import OutboxEvent
 from app.database.models.rag import PageIndexState, RagIndexVersion
 from app.database.models.user import User
@@ -59,9 +60,21 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
             redis_health = DependencyHealth(status="unavailable", detail=str(exc))
 
     ollama_health = await _check_http_dependency(f"{settings.ollama_base_url.rstrip('/')}/api/tags")
-    chroma_health = await _check_http_dependency(
-        f"http://{settings.chroma_host}:{settings.chroma_port}/api/v1/heartbeat"
-    )
+    if settings.vector_store_provider.strip().lower() == "pgvector":
+        try:
+            ext = (
+                await db.execute(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'"))
+            ).scalar()
+            vector_health = DependencyHealth(
+                status="ok" if ext == 1 else "unavailable",
+                detail="pgvector in TechInfoSpaceDB",
+            )
+        except Exception as exc:
+            vector_health = DependencyHealth(status="unavailable", detail=str(exc))
+    else:
+        vector_health = await _check_http_dependency(
+            f"http://{settings.chroma_host}:{settings.chroma_port}/api/v1/heartbeat"
+        )
 
     overall = "ok" if db_health.status == "ok" else "degraded"
     return HealthResponse(
@@ -70,7 +83,7 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
         database=db_health,
         redis=redis_health,
         ollama=ollama_health,
-        chromadb=chroma_health,
+        chromadb=vector_health,
     )
 
 
@@ -150,8 +163,19 @@ async def trigger_blue_green_rebuild(
             model_name=settings.ollama_embed_model,
             cache=build_embedding_cache(settings.redis_url),
         ),
-        vector_store=ChromaVectorStore(host=settings.chroma_host, port=settings.chroma_port),
+        vector_store=build_vector_store(
+            provider=settings.vector_store_provider,
+            session_factory=get_session_factory(),
+            chroma_host=settings.chroma_host,
+            chroma_port=settings.chroma_port,
+        ),
         redis_url=settings.redis_url or None,
+        docling_parser=DoclingHttpParser(
+            base_url=settings.docling_base_url,
+            timeout_seconds=settings.docling_timeout_seconds,
+            do_ocr=settings.docling_do_ocr,
+            api_key=settings.docling_api_key or None,
+        ),
     )
     manager = BlueGreenIndexManager()
     res = await manager.build_new_version(db, indexing_service=indexing)

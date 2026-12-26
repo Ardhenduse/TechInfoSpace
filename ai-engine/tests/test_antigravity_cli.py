@@ -87,9 +87,10 @@ def test_build_text_generator_selects_provider() -> None:
 
 @pytest.mark.asyncio
 async def test_antigravity_cli_generate_and_missing_binary_error(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr("ai_engine.agents.antigravity_cli.Path.home", lambda: tmp_path)
     gen = AntigravityCliTextGenerator(cli_bin="agy", model_name="gemini-4-hydrogen")
     with pytest.raises(RuntimeError, match="not found on PATH"):
         await gen.generate("sys", "usr")

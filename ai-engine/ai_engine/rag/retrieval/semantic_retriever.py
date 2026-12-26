@@ -8,8 +8,8 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ai_engine.embeddings.provider import EmbeddingProvider
-from ai_engine.rag.vector_store.base import VectorStore
+from ai_engine.embeddings.provider import EmbeddingProvider, embed_query_for_tenant
+from ai_engine.rag.vector_store.base import VectorStore, build_vector_where_filter
 
 AclFilterFn = Callable[[list[UUID]], Awaitable[set[UUID]]]
 
@@ -49,6 +49,7 @@ class SemanticRetriever:
         query: str,
         workspace_id: UUID,
         acl_filter: AclFilterFn,
+        user_id: UUID | None = None,
         space_id: UUID | None = None,
         top_k: int = 10,
         candidate_multiplier: int = 4,
@@ -65,17 +66,12 @@ class SemanticRetriever:
         if ver_row is None:
             return []
 
-        query_vec = await self.embedding_provider.embed_query(query)
-        where_filter: dict[str, Any]
-        if space_id is not None:
-            where_filter = {
-                "$and": [
-                    {"workspace_id": {"$eq": str(workspace_id)}},
-                    {"space_id": {"$eq": str(space_id)}},
-                ]
-            }
-        else:
-            where_filter = {"workspace_id": str(workspace_id)}
+        query_vec = await embed_query_for_tenant(
+            self.embedding_provider, query, tenant_id=str(workspace_id)
+        )
+        where_filter = build_vector_where_filter(
+            workspace_id, space_id=space_id, user_id=user_id
+        )
 
         candidates = await self.vector_store.query_dense(
             str(ver_row.chroma_collection),

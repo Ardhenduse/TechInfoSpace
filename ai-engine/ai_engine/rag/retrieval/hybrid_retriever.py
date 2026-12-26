@@ -3,14 +3,13 @@
 import asyncio
 import hashlib
 import json
-from typing import Any
 from uuid import UUID
 
 import redis.asyncio as aioredis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ai_engine.embeddings.provider import EmbeddingProvider
+from ai_engine.embeddings.provider import EmbeddingProvider, embed_query_for_tenant
 from ai_engine.rag.retrieval.keyword_retriever import KeywordRetriever
 from ai_engine.rag.retrieval.query_processor import QueryProcessor
 from ai_engine.rag.retrieval.reranker import (
@@ -19,7 +18,11 @@ from ai_engine.rag.retrieval.reranker import (
     Reranker,
 )
 from ai_engine.rag.retrieval.semantic_retriever import AclFilterFn, RetrievedChunk
-from ai_engine.rag.vector_store.base import VectorQueryResult, VectorStore
+from ai_engine.rag.vector_store.base import (
+    VectorQueryResult,
+    VectorStore,
+    build_vector_where_filter,
+)
 
 
 def _cache_key(
@@ -164,21 +167,16 @@ class HybridRetriever:
             )
         ).first()
 
-        where_filter: dict[str, Any]
-        if space_id is not None:
-            where_filter = {
-                "$and": [
-                    {"workspace_id": {"$eq": str(workspace_id)}},
-                    {"space_id": {"$eq": str(space_id)}},
-                ]
-            }
-        else:
-            where_filter = {"workspace_id": str(workspace_id)}
+        where_filter = build_vector_where_filter(
+            workspace_id, space_id=space_id, user_id=user_id
+        )
 
         async def _run_dense() -> list[VectorQueryResult]:
             if ver_row is None:
                 return []
-            vec = await self.embedding_provider.embed_query(processed.rewritten)
+            vec = await embed_query_for_tenant(
+                self.embedding_provider, processed.rewritten, tenant_id=str(workspace_id)
+            )
             return await self.vector_store.query_dense(
                 str(ver_row.chroma_collection),
                 vec,

@@ -60,13 +60,15 @@ class OllamaEmbeddingProvider:
         self.dimensions = len(vecs[0]) if vecs else 0
         return self.dimensions
 
-    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        """Batch-embed document texts, reusing cached vectors whenever available."""
+    async def embed_documents(
+        self, texts: list[str], *, tenant_id: str | None = None
+    ) -> list[list[float]]:
+        """Batch-embed document texts, reusing tenant-isolated cached vectors when available."""
         if not texts:
             return []
 
         cached: list[list[float] | None] = (
-            await self.cache.get_many(self.model_version, texts)
+            await self.cache.get_many(self.model_version, texts, tenant_id=tenant_id)
             if self.cache is not None
             else [None] * len(texts)
         )
@@ -85,11 +87,12 @@ class OllamaEmbeddingProvider:
                 newly_computed.append((text, vec))
 
         if self.cache is not None and newly_computed:
-            await self.cache.set_many(self.model_version, newly_computed)
+            await self.cache.set_many(self.model_version, newly_computed, tenant_id=tenant_id)
 
         return [vec for vec in cached if vec is not None]
 
-    async def embed_query(self, query: str) -> list[float]:
+    async def embed_query(self, query: str, *, tenant_id: str | None = None) -> list[float]:
         """Embed a single search query."""
+        del tenant_id
         vectors = await self._call_embed_api([query])
         return vectors[0]

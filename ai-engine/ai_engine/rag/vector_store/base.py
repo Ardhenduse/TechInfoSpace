@@ -73,6 +73,10 @@ def _matches_filter(metadata: dict[str, Any], where: dict[str, Any] | None) -> b
             if not all(_matches_filter(metadata, sub) for sub in condition):
                 return False
             continue
+        if key == "$or" and isinstance(condition, list):
+            if not any(_matches_filter(metadata, sub) for sub in condition):
+                return False
+            continue
         if isinstance(condition, dict):
             if "$ne" in condition and metadata.get(key) == condition["$ne"]:
                 return False
@@ -81,6 +85,30 @@ def _matches_filter(metadata: dict[str, Any], where: dict[str, Any] | None) -> b
         elif metadata.get(key) != condition:
             return False
     return True
+
+
+def build_vector_where_filter(
+    workspace_id: object,
+    *,
+    space_id: object | None = None,
+    user_id: object | None = None,
+) -> dict[str, Any]:
+    """Build portable VectorStore filter isolating private user documents per owner."""
+    clauses: list[dict[str, Any]] = [{"workspace_id": {"$eq": str(workspace_id)}}]
+    if space_id is not None:
+        clauses.append({"space_id": {"$eq": str(space_id)}})
+    if user_id is not None:
+        clauses.append(
+            {
+                "$or": [
+                    {"document_type": {"$ne": "user_document"}},
+                    {"owner_id": {"$eq": str(user_id)}},
+                ]
+            }
+        )
+    else:
+        clauses.append({"document_type": {"$ne": "user_document"}})
+    return {"$and": clauses}
 
 
 class InMemoryVectorStore:

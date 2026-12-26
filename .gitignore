@@ -33,7 +33,9 @@ yarn-error.log*
 # local env files
 .env
 .env.*
+docling.env
 !.env.example
+!docling.env.example
 
 # vercel
 .vercel
@@ -63,6 +65,7 @@ storage/*
 !storage/workspaces/
 storage/workspaces/*
 !storage/workspaces/.gitkeep
+backend/storage/
 infrastructure/chromadb/data/
 infrastructure/chromadb/data/*
 backups/

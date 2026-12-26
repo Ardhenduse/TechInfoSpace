@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from ai_engine.config import normalize_database_url
+from ai_engine.config import normalize_database_url, resolve_storage_root
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -40,8 +40,13 @@ class Settings(BaseSettings):
     database_max_overflow: int = 20
 
     redis_url: str = ""
+    vector_store_provider: str = "pgvector"
     chroma_host: str = "localhost"
     chroma_port: int = 8001
+    docling_base_url: str = "http://localhost:5001"
+    docling_timeout_seconds: float = 180.0
+    docling_do_ocr: bool = True
+    docling_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434"
     ollama_llm_model: str = "gemma4:latest"
     ollama_embed_model: str = "embeddinggemma-2:latest"
@@ -66,6 +71,12 @@ class Settings(BaseSettings):
     def sanitize_database_url(cls, value: object) -> str:
         """Auto-encode unencoded '@' characters inside PostgreSQL passwords."""
         return normalize_database_url(str(value))
+
+    @field_validator("storage_root", mode="before")
+    @classmethod
+    def normalize_storage_root(cls, value: object) -> str:
+        """Keep relative storage paths anchored at the monorepo root."""
+        return resolve_storage_root(str(value), repo_root=ROOT_ENV_FILE.parent)
 
     @field_validator("cors_origins", mode="before")
     @classmethod

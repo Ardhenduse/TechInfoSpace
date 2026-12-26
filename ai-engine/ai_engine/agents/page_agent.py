@@ -6,7 +6,12 @@ from typing import Any
 from google.adk.agents import LlmAgent
 
 
-def create_page_agent(model: Any, tools: dict[str, Callable[..., Any]]) -> LlmAgent:
+def create_page_agent(
+    model: Any,
+    tools: dict[str, Callable[..., Any]],
+    *,
+    before_tool_callback: Any | None = None,
+) -> LlmAgent:
     """Create the Google ADK Page Management specialist agent."""
     return LlmAgent(
         name="PageManagementAgent",
@@ -32,4 +37,5 @@ def create_page_agent(model: Any, tools: dict[str, Callable[..., Any]]) -> LlmAg
             tools["update_page"],
             tools["delete_page"],
         ],
+        before_tool_callback=before_tool_callback,
     )

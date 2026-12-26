@@ -3,8 +3,10 @@
 import difflib
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import UUID, uuid4
 
+from ai_engine.rag.ingestion.docling_client import DoclingHttpParser, is_parseable_document
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,7 +62,16 @@ from app.storage.markdown_storage import LocalFilesystemStorage
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _MENTION_RE = re.compile(r"@([a-zA-Z0-9._-]+)")
-_ALLOWED_MIME_PREFIXES = ("image/", "text/", "application/pdf", "application/json")
+_ALLOWED_MIME_PREFIXES = (
+    "image/",
+    "text/",
+    "application/pdf",
+    "application/json",
+    "application/vnd.openxmlformats-officedocument.",
+    "application/msword",
+    "application/vnd.ms-",
+    "application/rtf",
+)
 _BLOCKED_EXTENSIONS = {".exe", ".bat", ".cmd", ".sh", ".ps1", ".dll", ".msi"}
 
 
@@ -778,11 +789,12 @@ async def upload_attachment(
             message="Executable file types are not permitted.",
         )
     if mime_type and not mime_type.startswith(_ALLOWED_MIME_PREFIXES):
-        raise AppError(
-            status_code=400,
-            code="DISALLOWED_MIME_TYPE",
-            message=f"Unsupported attachment MIME type: {mime_type}",
-        )
+        if not (mime_type == "application/octet-stream" and is_parseable_document(filename)):
+            raise AppError(
+                status_code=400,
+                code="DISALLOWED_MIME_TYPE",
+                message=f"Unsupported attachment MIME type: {mime_type}",
+            )
 
     attachment_id = uuid4()
     stored = await _get_storage().save_attachment(
@@ -804,9 +816,66 @@ async def upload_attachment(
         uploaded_by=user.id,
     )
     db.add(row)
+    await enqueue_outbox_event(
+        db,
+        aggregate_type="attachment",
+        aggregate_id=attachment_id,
+        workspace_id=page.workspace_id,
+        event_type="attachment.upserted",
+        payload={"page_id": str(page.id), "attachment_id": str(attachment_id)},
+    )
     await db.commit()
     await db.refresh(row)
     return AttachmentResponse.model_validate(row)
+
+
+async def import_document_as_page(
+    db: AsyncSession,
+    *,
+    user: User,
+    space_id: UUID,
+    filename: str,
+    mime_type: str,
+    data: bytes,
+    title: str | None = None,
+    parent_id: UUID | None = None,
+    status: str = "draft",
+    ip_address: str | None = None,
+) -> PageResponse:
+    """Parse an uploaded PDF/Office/HTML/Markdown file via Docling and create a Wiki page."""
+    if not is_parseable_document(filename):
+        raise AppError(
+            status_code=400,
+            code="UNSUPPORTED_DOCUMENT_TYPE",
+            message=f"File '{filename}' is not a supported document format.",
+        )
+
+    settings = get_settings()
+    parser = DoclingHttpParser(
+        base_url=settings.docling_base_url,
+        timeout_seconds=settings.docling_timeout_seconds,
+        do_ocr=settings.docling_do_ocr,
+        api_key=settings.docling_api_key or None,
+    )
+    content_md = await parser.parse_bytes(
+        filename=filename,
+        data=data,
+        mime_type=mime_type or "application/octet-stream",
+    )
+    resolved_title = (title or Path(filename).stem).strip() or "Imported Document"
+    return await create_page(
+        db,
+        user=user,
+        payload=PageCreateRequest(
+            space_id=space_id,
+            parent_id=parent_id,
+            title=resolved_title[:500],
+            content_md=content_md,
+            status=status,
+            change_summary=f"Imported via Docling from {Path(filename).name}",
+        ),
+        ip_address=ip_address,
+    )
 
 
 async def list_attachments(

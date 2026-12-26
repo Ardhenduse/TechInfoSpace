@@ -175,7 +175,7 @@ export function RovoChatWidget({ compact = false }: { compact?: boolean }) {
                       {msg.citations.map((cite) => (
                         <Link
                           key={`${msg.id}-${cite.page_id}`}
-                          href={`/pages/${cite.page_id}`}
+                          href={cite.url || `/pages/${cite.page_id}`}
                           className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:underline dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300"
                         >
                           <FileText className="h-3 w-3" />

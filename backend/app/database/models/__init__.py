@@ -14,10 +14,16 @@ from app.database.models.page import (
     PageVersion,
     StarredPage,
 )
-from app.database.models.rag import PageIndexState, PageSearchDocument, RagIndexVersion
+from app.database.models.rag import (
+    PageIndexState,
+    PageSearchDocument,
+    RagIndexVersion,
+    RagVectorChunk,
+)
 from app.database.models.rovo import RovoConversation, RovoMessage, RovoPendingAction
 from app.database.models.space import Space, SpacePermission
 from app.database.models.user import RefreshToken, User
+from app.database.models.user_document import UserDocument
 from app.database.models.workspace import Group, GroupMember, Workspace, WorkspaceMember
 
 __all__ = [
@@ -37,6 +43,7 @@ __all__ = [
     "PageTemplate",
     "PageVersion",
     "RagIndexVersion",
+    "RagVectorChunk",
     "RefreshToken",
     "RovoConversation",
     "RovoMessage",
@@ -45,6 +52,7 @@ __all__ = [
     "SpacePermission",
     "StarredPage",
     "User",
+    "UserDocument",
     "Workspace",
     "WorkspaceMember",
 ]

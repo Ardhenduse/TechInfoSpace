@@ -11,8 +11,9 @@ import redis.asyncio as aioredis
 from sqlalchemy import DateTime, Uuid, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ai_engine.embeddings.provider import EmbeddingProvider
+from ai_engine.embeddings.provider import EmbeddingProvider, embed_documents_for_tenant
 from ai_engine.rag.ingestion.chunker import ChunkConfig, chunk_markdown
+from ai_engine.rag.ingestion.docling_client import DoclingHttpParser, is_parseable_document
 from ai_engine.rag.ingestion.markdown_parser import extract_plaintext_for_fts
 from ai_engine.rag.vector_store.base import VectorRecord, VectorStore
 
@@ -40,12 +41,14 @@ class IndexingService:
         vector_store: VectorStore,
         chunk_config: ChunkConfig | None = None,
         redis_url: str | None = None,
+        docling_parser: DoclingHttpParser | None = None,
     ) -> None:
         self.storage_root = Path(storage_root).resolve()
         self.embedding_provider = embedding_provider
         self.vector_store = vector_store
         self.chunk_config = chunk_config or ChunkConfig()
         self.redis_url = redis_url
+        self.docling_parser = docling_parser or DoclingHttpParser()
 
     def _resolve_safe_file(self, storage_rel_path: str) -> Path:
         target = (self.storage_root / storage_rel_path).resolve()
@@ -76,7 +79,8 @@ class IndexingService:
             "INSERT INTO rag_index_versions "
             "(index_version, embedding_model, embedding_dim, chroma_collection, "
             "status, is_active, document_count, chunk_count, activated_at, created_at) "
-            "VALUES (:ver, :model, :dim, :col, 'active', TRUE, 0, 0, :now, :now)"
+            "VALUES (:ver, :model, :dim, :col, 'active', TRUE, 0, 0, :now, :now) "
+            "ON CONFLICT (index_version) DO NOTHING"
         ).bindparams(bindparam("now", type_=DateTime(timezone=True)))
         await db.execute(
             stmt,
@@ -88,6 +92,16 @@ class IndexingService:
                 "now": datetime.now(UTC),
             },
         )
+        existing = (
+            await db.execute(
+                text(
+                    "SELECT chroma_collection, index_version "
+                    "FROM rag_index_versions WHERE is_active = TRUE LIMIT 1"
+                )
+            )
+        ).first()
+        if existing is not None:
+            return str(existing.index_version), str(existing.chroma_collection)
         return version_id, collection_name
 
     async def _compute_allowed_access_groups(
@@ -133,6 +147,66 @@ class IndexingService:
             await client.aclose()
         except Exception:
             return
+
+    async def _build_and_upsert_chunks(
+        self,
+        *,
+        collection: str,
+        index_version: str,
+        chunks: list[Any],
+        workspace_id: UUID,
+        space_id: UUID,
+        page_id: UUID,
+        parent_page_id: UUID | None,
+        owner_id: UUID,
+        page_title: str,
+        page_version: int,
+        content_hash: str,
+        allowed_groups_csv: str,
+        document_type: str,
+        created_at: Any,
+        updated_at: Any,
+        attachment_id: UUID | None = None,
+        chunk_prefix: str = "",
+    ) -> None:
+        if not chunks:
+            return
+        embeddings = await embed_documents_for_tenant(
+            self.embedding_provider, [c.text for c in chunks], tenant_id=str(workspace_id)
+        )
+        records = []
+        for chunk, vector in zip(chunks, embeddings, strict=True):
+            cid = f"{chunk_prefix}{chunk.chunk_id}" if chunk_prefix else chunk.chunk_id
+            meta: dict[str, Any] = {
+                "workspace_id": str(workspace_id),
+                "space_id": str(space_id),
+                "page_id": str(page_id),
+                "chunk_id": cid,
+                "page_title": page_title,
+                "section_title": chunk.section_title,
+                "heading_path": chunk.heading_path,
+                "page_version": page_version,
+                "content_hash": content_hash,
+                "parent_page_id": str(parent_page_id or ""),
+                "owner_id": str(owner_id),
+                "allowed_access_groups": allowed_groups_csv,
+                "document_type": document_type,
+                "created_at": str(created_at),
+                "updated_at": str(updated_at),
+                "embedding_model_version": self.embedding_provider.model_version,
+                "index_version": index_version,
+            }
+            if attachment_id is not None:
+                meta["attachment_id"] = str(attachment_id)
+            records.append(
+                VectorRecord(
+                    chunk_id=cid,
+                    text=chunk.text,
+                    embedding=vector,
+                    metadata=meta,
+                )
+            )
+        await self.vector_store.upsert_chunks(collection, records)
 
     async def index_page(
         self, db: AsyncSession, *, page_id: UUID, force: bool = False
@@ -197,36 +271,23 @@ class IndexingService:
         )
         allowed_groups_csv = ",".join(allowed_groups)
 
-        if chunks:
-            embeddings = await self.embedding_provider.embed_documents([c.text for c in chunks])
-            records = [
-                VectorRecord(
-                    chunk_id=chunk.chunk_id,
-                    text=chunk.text,
-                    embedding=vector,
-                    metadata={
-                        "workspace_id": str(wid),
-                        "space_id": str(sid),
-                        "page_id": str(pid),
-                        "chunk_id": chunk.chunk_id,
-                        "page_title": str(page_row.title),
-                        "section_title": chunk.section_title,
-                        "heading_path": chunk.heading_path,
-                        "page_version": int(page_row.version),
-                        "content_hash": actual_hash,
-                        "parent_page_id": str(parent_id or ""),
-                        "owner_id": str(owner_id),
-                        "allowed_access_groups": allowed_groups_csv,
-                        "document_type": "page",
-                        "created_at": str(page_row.created_at),
-                        "updated_at": str(page_row.updated_at),
-                        "embedding_model_version": self.embedding_provider.model_version,
-                        "index_version": index_version,
-                    },
-                )
-                for chunk, vector in zip(chunks, embeddings, strict=True)
-            ]
-            await self.vector_store.upsert_chunks(collection, records)
+        await self._build_and_upsert_chunks(
+            collection=collection,
+            index_version=index_version,
+            chunks=chunks,
+            workspace_id=wid,
+            space_id=sid,
+            page_id=pid,
+            parent_page_id=parent_id,
+            owner_id=owner_id,
+            page_title=str(page_row.title),
+            page_version=int(page_row.version),
+            content_hash=actual_hash,
+            allowed_groups_csv=allowed_groups_csv,
+            document_type="page",
+            created_at=page_row.created_at,
+            updated_at=page_row.updated_at,
+        )
 
         await self.vector_store.delete_stale_versions(collection, str(pid), int(page_row.version))
 
@@ -363,6 +424,180 @@ class IndexingService:
 
         await self._bump_workspace_perm_epoch(str(workspace_id))
 
+    async def index_attachment(
+        self, db: AsyncSession, *, attachment_id: UUID
+    ) -> dict[str, Any]:
+        """Parse an uploaded page attachment via Docling, chunk, embed, and upsert vectors."""
+        stmt = text(
+            "SELECT a.id AS att_id, a.page_id, a.filename, a.mime_type, a.sha256, "
+            "a.storage_rel_path, a.created_at AS att_created_at, "
+            "p.workspace_id, p.space_id, p.parent_id, p.title, p.status, p.version, "
+            "p.owner_id, p.is_restricted, p.deleted_at, p.updated_at, s.is_private "
+            "FROM page_attachments a "
+            "JOIN pages p ON p.id = a.page_id "
+            "JOIN spaces s ON s.id = p.space_id "
+            "WHERE a.id = :aid"
+        ).bindparams(bindparam("aid", type_=Uuid(as_uuid=True)))
+        row = (await db.execute(stmt, {"aid": attachment_id})).first()
+        if row is None or row.deleted_at is not None or row.status != "published":
+            return {"status": "skipped_unavailable", "chunks": 0}
+        if not is_parseable_document(str(row.filename)):
+            return {"status": "skipped_unsupported", "chunks": 0}
+
+        file_path = self._resolve_safe_file(str(row.storage_rel_path))
+        data = file_path.read_bytes()
+        parsed_md = await self.docling_parser.parse_bytes(
+            filename=str(row.filename),
+            data=data,
+            mime_type=str(row.mime_type),
+        )
+        index_version, collection = await self.ensure_active_index_version(db)
+        pid = _as_uuid(row.page_id)
+        wid = _as_uuid(row.workspace_id)
+        sid = _as_uuid(row.space_id)
+        aid = _as_uuid(row.att_id)
+        owner_id = _as_uuid(row.owner_id)
+        parent_id = _as_uuid(row.parent_id) if row.parent_id else None
+
+        chunks = chunk_markdown(
+            index_version=index_version,
+            page_id=str(pid),
+            page_version=int(row.version),
+            page_title=f"{row.title} > {row.filename}",
+            markdown_text=parsed_md,
+            config=self.chunk_config,
+        )
+        allowed_groups = await self._compute_allowed_access_groups(
+            db,
+            workspace_id=wid,
+            space_id=sid,
+            page_id=pid,
+            owner_id=owner_id,
+            is_private_space=bool(row.is_private),
+            is_restricted_page=bool(row.is_restricted),
+        )
+        await self._build_and_upsert_chunks(
+            collection=collection,
+            index_version=index_version,
+            chunks=chunks,
+            workspace_id=wid,
+            space_id=sid,
+            page_id=pid,
+            parent_page_id=parent_id,
+            owner_id=owner_id,
+            page_title=f"{row.title} ({row.filename})",
+            page_version=int(row.version),
+            content_hash=str(row.sha256),
+            allowed_groups_csv=",".join(allowed_groups),
+            document_type="attachment",
+            created_at=row.att_created_at,
+            updated_at=row.updated_at,
+            attachment_id=aid,
+            chunk_prefix=f"att_{aid}_",
+        )
+        return {
+            "status": "indexed_attachment",
+            "chunks": len(chunks),
+            "index_version": index_version,
+        }
+
+    async def index_user_document(
+        self, db: AsyncSession, *, document_id: UUID, force: bool = False
+    ) -> dict[str, Any]:
+        """Parse a private user-uploaded document via Docling, embed, and store vectors."""
+        stmt = text(
+            "SELECT id, workspace_id, user_id, filename, mime_type, sha256, "
+            "storage_rel_path, status, index_version, created_at, updated_at "
+            "FROM user_documents WHERE id = :did"
+        ).bindparams(bindparam("did", type_=Uuid(as_uuid=True)))
+        row = (await db.execute(stmt, {"did": document_id})).first()
+        if row is None:
+            await self.delete_user_document_from_index(db, document_id=document_id)
+            return {"status": "deleted", "chunks": 0}
+
+        if not is_parseable_document(str(row.filename)):
+            return {"status": "skipped_unsupported", "chunks": 0}
+
+        index_version, collection = await self.ensure_active_index_version(db)
+        if not force and row.status == "indexed" and row.index_version == index_version:
+            return {"status": "skipped_unchanged", "chunks": 0, "index_version": index_version}
+
+        file_path = self._resolve_safe_file(str(row.storage_rel_path))
+        data = file_path.read_bytes()
+        parsed_md = await self.docling_parser.parse_bytes(
+            filename=str(row.filename),
+            data=data,
+            mime_type=str(row.mime_type),
+        )
+        did = _as_uuid(row.id)
+        wid = _as_uuid(row.workspace_id)
+        uid = _as_uuid(row.user_id)
+
+        chunks = chunk_markdown(
+            index_version=index_version,
+            page_id=str(did),
+            page_version=1,
+            page_title=str(row.filename),
+            markdown_text=parsed_md,
+            config=self.chunk_config,
+        )
+        # Clear any old vectors for this document before writing updated chunks
+        await self.vector_store.delete_by_page(collection, str(did))
+        await self._build_and_upsert_chunks(
+            collection=collection,
+            index_version=index_version,
+            chunks=chunks,
+            workspace_id=wid,
+            space_id=uid,
+            page_id=did,
+            parent_page_id=None,
+            owner_id=uid,
+            page_title=str(row.filename),
+            page_version=1,
+            content_hash=str(row.sha256),
+            allowed_groups_csv=f"user:{uid}",
+            document_type="user_document",
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            attachment_id=did,
+            chunk_prefix=f"udoc_{did}_",
+        )
+        now = datetime.now(UTC)
+        upd_stmt = text(
+            "UPDATE user_documents SET status = 'indexed', chunk_count = :cnt, "
+            "index_version = :ver, last_error = NULL, indexed_at = :now, updated_at = :now "
+            "WHERE id = :did"
+        ).bindparams(
+            bindparam("did", type_=Uuid(as_uuid=True)),
+            bindparam("now", type_=DateTime(timezone=True)),
+        )
+        await db.execute(
+            upd_stmt,
+            {"did": did, "cnt": len(chunks), "ver": index_version, "now": now},
+        )
+        return {
+            "status": "indexed_user_document",
+            "chunks": len(chunks),
+            "index_version": index_version,
+        }
+
+    async def delete_user_document_from_index(
+        self, db: AsyncSession, *, document_id: UUID
+    ) -> bool:
+        """Remove all vector DB chunks belonging to a deleted user document."""
+        row = (
+            await db.execute(
+                text(
+                    "SELECT chroma_collection FROM rag_index_versions "
+                    "WHERE is_active = TRUE LIMIT 1"
+                )
+            )
+        ).first()
+        if row is not None:
+            await self.vector_store.delete_by_page(str(row.chroma_collection), str(document_id))
+            return True
+        return False
+
     async def handle_outbox_event(
         self,
         db: AsyncSession,
@@ -377,6 +612,14 @@ class IndexingService:
         if event_type in ("page.upserted", "reindex.requested"):
             force = bool(payload.get("force", False))
             return await self.index_page(db, page_id=aggregate_id, force=force)
+        if event_type == "attachment.upserted":
+            return await self.index_attachment(db, attachment_id=aggregate_id)
+        if event_type == "user_document.upserted":
+            force = bool(payload.get("force", False))
+            return await self.index_user_document(db, document_id=aggregate_id, force=force)
+        if event_type == "user_document.deleted":
+            await self.delete_user_document_from_index(db, document_id=aggregate_id)
+            return {"status": "deleted"}
         if event_type == "page.deleted":
             await self.delete_page_from_index(db, page_id=aggregate_id)
             return {"status": "deleted"}

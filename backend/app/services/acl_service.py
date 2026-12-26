@@ -11,6 +11,7 @@ from app.core.permissions import SpaceRole, WorkspaceRole, is_system_admin
 from app.database.models.page import Page, PageRestriction
 from app.database.models.space import Space, SpacePermission
 from app.database.models.user import User
+from app.database.models.user_document import UserDocument
 from app.database.models.workspace import Group, GroupMember, WorkspaceMember
 
 _ROLE_RANK: dict[str, int] = {
@@ -289,4 +290,48 @@ async def filter_readable_page_ids(
     for page in pages:
         if (await resolve_page_access(db, user=user, page=page)).can_read:
             allowed.add(page.id)
+    return allowed
+
+
+async def verify_space_in_workspace(
+    db: AsyncSession, *, space_id: UUID, workspace_id: UUID
+) -> Space:
+    """Ensure a space exists and belongs strictly to the active tenant workspace."""
+    space = await db.get(Space, space_id)
+    if space is None or space.workspace_id != workspace_id:
+        raise AppError(
+            status_code=404,
+            code="SPACE_NOT_FOUND",
+            message="Space not found in workspace.",
+        )
+    return space
+
+
+async def filter_readable_rag_ids(
+    db: AsyncSession,
+    *,
+    user: User,
+    resource_ids: list[UUID],
+    workspace_id: UUID | None = None,
+) -> set[UUID]:
+    """Filter candidate page IDs and strictly user-owned private document IDs inside a tenant."""
+    if not resource_ids:
+        return set()
+    page_stmt = select(Page).where(Page.id.in_(resource_ids), Page.deleted_at.is_(None))
+    if workspace_id is not None:
+        page_stmt = page_stmt.where(Page.workspace_id == workspace_id)
+    pages = list((await db.scalars(page_stmt)).all())
+    allowed: set[UUID] = set()
+    for page in pages:
+        if (await resolve_page_access(db, user=user, page=page)).can_read:
+            allowed.add(page.id)
+
+    doc_stmt = select(UserDocument.id).where(
+        UserDocument.id.in_(resource_ids),
+        UserDocument.user_id == user.id,
+    )
+    if workspace_id is not None:
+        doc_stmt = doc_stmt.where(UserDocument.workspace_id == workspace_id)
+    owned_docs = list((await db.scalars(doc_stmt)).all())
+    allowed.update(owned_docs)
     return allowed

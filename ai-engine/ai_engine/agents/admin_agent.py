@@ -6,7 +6,12 @@ from typing import Any
 from google.adk.agents import LlmAgent
 
 
-def create_admin_agent(model: Any, tools: dict[str, Callable[..., Any]]) -> LlmAgent:
+def create_admin_agent(
+    model: Any,
+    tools: dict[str, Callable[..., Any]],
+    *,
+    before_tool_callback: Any | None = None,
+) -> LlmAgent:
     """Create the Google ADK Administration specialist agent."""
     return LlmAgent(
         name="AdministrationAgent",
@@ -26,4 +31,5 @@ def create_admin_agent(model: Any, tools: dict[str, Callable[..., Any]]) -> LlmA
             tools["get_user_permissions"],
             tools["get_page_metadata"],
         ],
+        before_tool_callback=before_tool_callback,
     )
