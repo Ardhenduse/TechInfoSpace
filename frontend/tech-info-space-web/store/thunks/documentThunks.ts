@@ -13,6 +13,17 @@ export const fetchUserDocumentsThunk = createAsyncThunk(
   },
 );
 
+export const pollUserDocumentsThunk = createAsyncThunk(
+  "documents/pollList",
+  async (workspaceId: string | null | undefined, { rejectWithValue }) => {
+    try {
+      return await documentService.list(workspaceId);
+    } catch (err) {
+      return rejectWithValue(extractApiErrorMessage(err));
+    }
+  },
+);
+
 export const uploadUserDocumentThunk = createAsyncThunk(
   "documents/upload",
   async (payload: { workspaceId: string; file: File }, { rejectWithValue }) => {

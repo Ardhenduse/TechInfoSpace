@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   FileUp,
+  Loader2,
   Lock,
   RefreshCw,
   Trash2,
@@ -22,6 +23,7 @@ import { setRovoPanelOpen } from "@/store/slices/uiSlice";
 import {
   deleteUserDocumentThunk,
   fetchUserDocumentsThunk,
+  pollUserDocumentsThunk,
   reindexUserDocumentThunk,
   uploadUserDocumentThunk,
 } from "@/store/thunks/documentThunks";
@@ -48,6 +50,10 @@ function DocumentsInner() {
   );
   const [dragActive, setDragActive] = useState(false);
 
+  const hasActiveRag = items.some(
+    (doc) => doc.status === "pending" || doc.status === "indexing",
+  );
+
   useEffect(() => {
     if (isHydrated && !isAuthenticated) router.replace("/login");
   }, [isHydrated, isAuthenticated, router]);
@@ -58,10 +64,18 @@ function DocumentsInner() {
     }
   }, [isAuthenticated, activeWorkspaceId, dispatch]);
 
-  const handleFiles = async (files: FileList | null) => {
+  useEffect(() => {
+    if (!isAuthenticated || !activeWorkspaceId || !hasActiveRag) return;
+    const timer = window.setInterval(() => {
+      void dispatch(pollUserDocumentsThunk(activeWorkspaceId));
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeWorkspaceId, dispatch, hasActiveRag, isAuthenticated]);
+
+  const handleFiles = (files: FileList | null) => {
     if (!files || !activeWorkspaceId) return;
     for (const file of Array.from(files)) {
-      await dispatch(uploadUserDocumentThunk({ workspaceId: activeWorkspaceId, file }));
+      void dispatch(uploadUserDocumentThunk({ workspaceId: activeWorkspaceId, file }));
     }
   };
 
@@ -140,7 +154,7 @@ function DocumentsInner() {
               <FileUp className="mb-2 h-8 w-8 text-blue-600 dark:text-blue-400" />
               <p className="text-sm font-medium">
                 {uploading
-                  ? "Uploading, parsing with Docling, and updating pgvector..."
+                  ? "Uploading file to storage (RAG starts automatically once saved)..."
                   : "Drop documents here or choose files to upload"}
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -157,10 +171,10 @@ function DocumentsInner() {
               <Button
                 className="mt-4"
                 size="sm"
-                disabled={!activeWorkspaceId || uploading}
+                disabled={!activeWorkspaceId}
                 onClick={() => fileInputRef.current?.click()}
               >
-                {uploading ? "Processing RAG Pipeline..." : "Select Document(s)"}
+                {uploading ? "Add More Document(s)" : "Select Document(s)"}
               </Button>
             </div>
           </CardContent>
@@ -206,6 +220,8 @@ function DocumentsInner() {
 
             {items.map((doc) => {
               const isBusy = busyId === doc.id;
+              const isRagActive = doc.status === "pending" || doc.status === "indexing";
+              const isActionDisabled = isBusy || isRagActive;
               const isHighlighted = highlightedDocId === doc.id;
               return (
                 <div
@@ -218,7 +234,11 @@ function DocumentsInner() {
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <FileText className="h-4 w-4 shrink-0 text-blue-600" />
+                      {isRagActive ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-blue-600" />
+                      ) : (
+                        <FileText className="h-4 w-4 shrink-0 text-blue-600" />
+                      )}
                       <span className="truncate font-semibold text-slate-900 dark:text-slate-100">
                         {doc.filename}
                       </span>
@@ -228,10 +248,13 @@ function DocumentsInner() {
                             ? "success"
                             : doc.status === "failed"
                               ? "danger"
-                              : "default"
+                              : "warning"
                         }
                       >
-                        {doc.status}
+                        <span className="inline-flex items-center gap-1">
+                          {isRagActive && <Loader2 className="h-3 w-3 animate-spin" />}
+                          {doc.status === "indexing" ? "RAG indexing..." : doc.status}
+                        </span>
                       </Badge>
                       <span className="text-slate-500">
                         {doc.chunk_count} chunk{doc.chunk_count === 1 ? "" : "s"}
@@ -258,18 +281,27 @@ function DocumentsInner() {
                     <Button
                       variant="secondary"
                       size="sm"
-                      disabled={isBusy}
+                      disabled={isActionDisabled}
                       onClick={() => void dispatch(reindexUserDocumentThunk(doc.id))}
-                      title="Re-parse with Docling & update vectors"
+                      title={
+                        isRagActive
+                          ? "RAG pipeline in progress"
+                          : "Re-parse with Docling & update vectors"
+                      }
                     >
-                      <RefreshCw className="h-3.5 w-3.5" /> Re-index
+                      <RefreshCw className={`h-3.5 w-3.5 ${isRagActive ? "animate-spin" : ""}`} />
+                      Re-index
                     </Button>
                     <Button
                       variant="danger"
                       size="sm"
-                      disabled={isBusy}
+                      disabled={isActionDisabled}
                       onClick={() => void dispatch(deleteUserDocumentThunk(doc.id))}
-                      title="Remove file and delete vector DB chunks"
+                      title={
+                        isRagActive
+                          ? "Cannot remove while RAG pipeline is running"
+                          : "Remove file and delete vector DB chunks"
+                      }
                     >
                       <Trash2 className="h-3.5 w-3.5" /> Remove
                     </Button>

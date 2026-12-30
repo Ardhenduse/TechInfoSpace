@@ -165,15 +165,33 @@ async def test_hybrid_rerank_context_reconciliation_blue_green_and_eval(tmp_path
         return {p_auth, p_bill}
 
     async with factory() as db:
+        rag_steps: list[tuple[str, str, str, int | None]] = []
         chunks = await hybrid.search(
             db,
             query="rotate_refresh_token",
             workspace_id=wid,
             acl_filter=viewer_acl,
             top_k=5,
+            on_step=lambda step, status, detail, dur: rag_steps.append(
+                (step, status, detail, dur)
+            ),
         )
         assert len(chunks) >= 1
         assert chunks[0].page_id == p_auth
+        step_names = [s[0] for s in rag_steps]
+        for expected_step in (
+            "query_classification",
+            "cache_lookup",
+            "index_check",
+            "query_embedding",
+            "dense_search",
+            "keyword_search",
+            "rrf_fusion",
+            "acl_revalidation",
+            "deduplication",
+            "reranking",
+        ):
+            assert expected_step in step_names
 
         ctx = ContextBuilder().build(chunks)
         assert "<document_chunk" in ctx.prompt_context

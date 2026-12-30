@@ -17,7 +17,7 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     """Email + password login payload."""
 
-    email: EmailStr
+    email: str = Field(min_length=3, max_length=255)
     password: str = Field(min_length=1, max_length=128)
 
 
@@ -48,7 +48,7 @@ class UserPublic(BaseModel):
     model_config = {"from_attributes": True}
 
     id: UUID
-    email: EmailStr
+    email: str
     username: str
     full_name: str
     system_role: str

@@ -13,6 +13,9 @@ export interface RovoToolTrace {
   tool: string;
   status: string;
   detail?: string;
+  stage?: string;
+  duration_ms?: number;
+  elapsed_ms?: number;
 }
 
 export interface RovoPendingAction {

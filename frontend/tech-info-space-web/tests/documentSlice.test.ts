@@ -3,6 +3,7 @@ import documentReducer, { clearDocumentError } from "@/store/slices/documentSlic
 import {
   deleteUserDocumentThunk,
   fetchUserDocumentsThunk,
+  pollUserDocumentsThunk,
   uploadUserDocumentThunk,
 } from "@/store/thunks/documentThunks";
 import type { UserDocument } from "@/types/document";
@@ -65,5 +66,22 @@ describe("documentSlice", () => {
     expect(state.error).toBe("Unsupported file");
     state = documentReducer(state, clearDocumentError());
     expect(state.error).toBeNull();
+
+    const indexingDoc = { ...sampleDoc, status: "indexing" as const, chunk_count: 0 };
+    state = documentReducer(
+      state,
+      uploadUserDocumentThunk.fulfilled(indexingDoc, "req-5", {
+        workspaceId: "ws-1",
+        file: new File(["x"], "architecture.pdf"),
+      }),
+    );
+    expect(state.items[0].status).toBe("indexing");
+
+    state = documentReducer(
+      state,
+      pollUserDocumentsThunk.fulfilled([sampleDoc], "req-6", "ws-1"),
+    );
+    expect(state.loading).toBe(false);
+    expect(state.items[0].status).toBe("indexed");
   });
 });

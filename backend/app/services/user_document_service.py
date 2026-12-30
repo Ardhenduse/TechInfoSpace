@@ -9,6 +9,7 @@ from ai_engine.embeddings.ollama_provider import OllamaEmbeddingProvider
 from ai_engine.rag.indexing.indexing_service import IndexingService
 from ai_engine.rag.ingestion.docling_client import DoclingHttpParser, is_parseable_document
 from ai_engine.rag.vector_store.factory import build_vector_store
+from fastapi import BackgroundTasks
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -96,6 +97,23 @@ async def _run_indexing_now(
         await db.commit()
 
 
+async def _run_indexing_background(
+    *,
+    document_id: UUID,
+    outbox_id: UUID,
+    force: bool = True,
+) -> None:
+    """Execute Docling + embedding RAG pipeline in a fresh DB session after response returns."""
+    from app.database.models.outbox import OutboxEvent
+
+    async with get_session_factory()() as bg_db:
+        doc = await bg_db.scalar(select(UserDocument).where(UserDocument.id == document_id))
+        if doc is None:
+            return
+        outbox = await bg_db.scalar(select(OutboxEvent).where(OutboxEvent.id == outbox_id))
+        await _run_indexing_now(bg_db, doc=doc, outbox_event=outbox, force=force)
+
+
 async def upload_user_document(
     db: AsyncSession,
     *,
@@ -105,6 +123,7 @@ async def upload_user_document(
     mime_type: str,
     data: bytes,
     ip_address: str | None = None,
+    background_tasks: BackgroundTasks | None = None,
 ) -> UserDocumentResponse:
     """Store a private user document and trigger the RAG indexing pipeline immediately."""
     await require_workspace_role(db, user=user, workspace_id=workspace_id)
@@ -155,9 +174,9 @@ async def upload_user_document(
         event_type="user_document.upserted",
         payload={"user_id": str(user.id), "document_id": str(doc_id), "force": True},
     )
-    # Claim inline so the background OutboxWorker does not race with _run_indexing_now
+    # Claim inline/background so the OutboxWorker does not race with API execution
     outbox.status = "processing"
-    outbox.locked_by = "api-inline"
+    outbox.locked_by = "api-bg" if background_tasks is not None else "api-inline"
     outbox.locked_at = datetime.now(UTC)
     await record_audit(
         db,
@@ -169,9 +188,19 @@ async def upload_user_document(
         ip_address=ip_address,
         metadata={"filename": stored.sanitized_filename},
     )
+    if background_tasks is not None:
+        doc.status = "indexing"
     await db.commit()
 
-    await _run_indexing_now(db, doc=doc, outbox_event=outbox, force=True)
+    if background_tasks is not None:
+        background_tasks.add_task(
+            _run_indexing_background,
+            document_id=doc.id,
+            outbox_id=outbox.id,
+            force=True,
+        )
+    else:
+        await _run_indexing_now(db, doc=doc, outbox_event=outbox, force=True)
     await db.refresh(doc)
     return UserDocumentResponse.model_validate(doc)
 
@@ -220,7 +249,11 @@ async def get_user_document_file(
 
 
 async def reindex_user_document(
-    db: AsyncSession, *, user: User, document_id: UUID
+    db: AsyncSession,
+    *,
+    user: User,
+    document_id: UUID,
+    background_tasks: BackgroundTasks | None = None,
 ) -> UserDocumentResponse:
     """Re-parse and re-embed an owned document into the vector store."""
     doc = await _get_owned_document(db, user=user, document_id=document_id)
@@ -233,10 +266,22 @@ async def reindex_user_document(
         payload={"user_id": str(user.id), "document_id": str(doc.id), "force": True},
     )
     outbox.status = "processing"
-    outbox.locked_by = "api-inline"
+    outbox.locked_by = "api-bg" if background_tasks is not None else "api-inline"
     outbox.locked_at = datetime.now(UTC)
+    if background_tasks is not None:
+        doc.status = "indexing"
+        doc.last_error = None
     await db.commit()
-    await _run_indexing_now(db, doc=doc, outbox_event=outbox, force=True)
+
+    if background_tasks is not None:
+        background_tasks.add_task(
+            _run_indexing_background,
+            document_id=doc.id,
+            outbox_id=outbox.id,
+            force=True,
+        )
+    else:
+        await _run_indexing_now(db, doc=doc, outbox_event=outbox, force=True)
     await db.refresh(doc)
     return UserDocumentResponse.model_validate(doc)
 

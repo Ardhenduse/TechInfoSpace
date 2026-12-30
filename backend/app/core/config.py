@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     chroma_host: str = "localhost"
     chroma_port: int = 8001
     docling_base_url: str = "http://localhost:5001"
-    docling_timeout_seconds: float = 180.0
+    docling_timeout_seconds: float = 600.0
     docling_do_ocr: bool = True
     docling_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434"

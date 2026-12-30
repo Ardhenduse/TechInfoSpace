@@ -284,3 +284,58 @@ async def test_docling_http_parser_and_attachment_indexing(
     hits = await store.query_dense("techinfospace_v1_embeddinggemma_2_latest", [0.5, 0.5, 0.5, 0.5])
     assert any(h.metadata.get("document_type") == "attachment" for h in hits)
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_docling_http_parser_falls_back_to_async_on_504(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    class _FakeAsyncFallbackClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_FakeAsyncFallbackClient":
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+        async def post(self, url: str, **_kwargs: Any) -> httpx.Response:
+            calls.append(f"POST {url}")
+            if url.endswith("/v1/convert/file"):
+                return httpx.Response(status_code=504, json={"detail": "sync timeout"})
+            if url.endswith("/v1/convert/file/async"):
+                return httpx.Response(
+                    status_code=200,
+                    json={"task_id": "task-123", "task_type": "convert", "task_status": "pending"},
+                )
+            raise AssertionError(f"Unexpected POST url: {url}")
+
+        async def get(self, url: str, **_kwargs: Any) -> httpx.Response:
+            calls.append(f"GET {url}")
+            if url.endswith("/v1/status/poll/task-123"):
+                return httpx.Response(
+                    status_code=200,
+                    json={"task_id": "task-123", "task_type": "convert", "task_status": "success"},
+                )
+            if url.endswith("/v1/result/task-123"):
+                return httpx.Response(
+                    status_code=200,
+                    json={"document": {"md_content": "# Large PDF\n\nParsed via async fallback."}},
+                )
+            raise AssertionError(f"Unexpected GET url: {url}")
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncFallbackClient)
+    parser = DoclingHttpParser(base_url="http://docling.local:5001")
+    md = await parser.parse_bytes(
+        filename="large.pdf", data=b"%PDF-1.4 large", mime_type="application/pdf"
+    )
+    assert "Parsed via async fallback." in md
+    assert calls == [
+        "POST http://docling.local:5001/v1/convert/file",
+        "POST http://docling.local:5001/v1/convert/file/async",
+        "GET http://docling.local:5001/v1/status/poll/task-123",
+        "GET http://docling.local:5001/v1/result/task-123",
+    ]

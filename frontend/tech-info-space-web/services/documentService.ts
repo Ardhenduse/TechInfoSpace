@@ -12,15 +12,21 @@ export const documentService = {
   async upload(workspaceId: string, file: File): Promise<UserDocument> {
     const formData = new FormData();
     formData.append("workspace_id", workspaceId);
+    formData.append("async_rag", "true");
     formData.append("file", file);
     const { data } = await apiClient.post<UserDocument>("/documents", formData, {
       headers: { "Content-Type": "multipart/form-data" },
+      timeout: 0,
     });
     return data;
   },
 
   async reindex(documentId: string): Promise<UserDocument> {
-    const { data } = await apiClient.post<UserDocument>(`/documents/${documentId}/reindex`);
+    const { data } = await apiClient.post<UserDocument>(
+      `/documents/${documentId}/reindex`,
+      null,
+      { params: { async_rag: true }, timeout: 0 },
+    );
     return data;
   },
 

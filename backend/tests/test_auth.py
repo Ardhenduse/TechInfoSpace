@@ -91,3 +91,29 @@ async def test_logout_revokes_session(client: AsyncClient) -> None:
         json={"refresh_token": tokens["refresh_token"]},
     )
     assert refresh_after_logout.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_dev_seed_users_login_with_standard_auth(
+    client: AsyncClient,
+    db_session,
+) -> None:
+    from app.services.dev_seed_service import DEFAULT_DEV_PASSWORD, seed_dev_users
+
+    seeded = await seed_dev_users(db_session)
+    assert len(seeded) == 4
+    assert [u.email for u in seeded] == [
+        "dev.admin@techinfospace.dev",
+        "dev.editor@techinfospace.dev",
+        "dev.contributor@techinfospace.dev",
+        "dev.viewer@techinfospace.dev",
+    ]
+
+    for dev_user in seeded:
+        login_resp = await client.post(
+            "/api/v1/auth/login",
+            json={"email": dev_user.email, "password": DEFAULT_DEV_PASSWORD},
+        )
+        assert login_resp.status_code == 200
+        assert login_resp.json()["user"]["email"] == dev_user.email
+        assert login_resp.json()["tokens"]["access_token"]

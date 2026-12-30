@@ -1,5 +1,7 @@
 """Authorized tool execution context, citation tracking, and backend protocol."""
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from uuid import UUID
@@ -60,6 +62,8 @@ class ToolExecutionContext:
     citations: dict[str, CitationRecord] = field(default_factory=dict)
     pending_actions: list[dict[str, Any]] = field(default_factory=list)
     tool_trace: list[dict[str, Any]] = field(default_factory=list)
+    started_at: float = field(default_factory=time.perf_counter, repr=False)
+    trace_listener: Callable[[dict[str, Any]], None] | None = field(default=None, repr=False)
 
     def verify_token_identity(self) -> None:
         """Validate that attached JWT claims (when present) match ctx.user_id."""
@@ -86,8 +90,28 @@ class ToolExecutionContext:
             score=float(item.get("score") or 1.0),
         )
 
-    def record_tool_call(self, tool_name: str, status: str, detail: str = "") -> None:
-        self.tool_trace.append({"tool": tool_name, "status": status, "detail": detail})
+    def record_tool_call(
+        self,
+        tool_name: str,
+        status: str,
+        detail: str = "",
+        *,
+        stage: str | None = None,
+        duration_ms: int | None = None,
+    ) -> None:
+        entry: dict[str, Any] = {
+            "tool": tool_name,
+            "status": status,
+            "detail": detail,
+            "elapsed_ms": int((time.perf_counter() - self.started_at) * 1000),
+        }
+        if stage is not None:
+            entry["stage"] = stage
+        if duration_ms is not None:
+            entry["duration_ms"] = duration_ms
+        self.tool_trace.append(entry)
+        if self.trace_listener is not None:
+            self.trace_listener(entry)
 
 
 def build_adk_tenant_tool_guard(ctx: ToolExecutionContext):

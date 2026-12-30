@@ -1,6 +1,8 @@
 """RovoCoordinatorAgent and SSE streaming orchestrator built on Google ADK + Ollama."""
 
+import asyncio
 import os
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
@@ -132,47 +134,56 @@ class RovoOrchestrator:
         """Gather ACL-checked workspace context and stream response via `agy -p`."""
         tools = build_rovo_tools(ctx)
         context_blocks: list[str] = []
+        trace_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        prev_listener = ctx.trace_listener
+        ctx.trace_listener = lambda item: trace_queue.put_nowait(item)
 
-        if context_page_id:
-            active_page = await tools["get_page"](page_id=context_page_id)
-            if "error" not in active_page:
-                context_blocks.append(
-                    f'<document_chunk page_id="{active_page["page_id"]}" '
-                    f'title="{active_page.get("title", "")}" '
-                    f'version="{active_page.get("version", 1)}" '
-                    f'url="/pages/{active_page["page_id"]}">\n'
-                    f'{str(active_page.get("content_md", ""))[:4000]}\n</document_chunk>'
-                )
+        async def _gather_context() -> None:
+            try:
+                if context_page_id:
+                    active_page = await tools["get_page"](page_id=context_page_id)
+                    if "error" not in active_page:
+                        context_blocks.append(
+                            f'<document_chunk page_id="{active_page["page_id"]}" '
+                            f'title="{active_page.get("title", "")}" '
+                            f'version="{active_page.get("version", 1)}" '
+                            f'url="/pages/{active_page["page_id"]}">\n'
+                            f'{str(active_page.get("content_md", ""))[:4000]}\n</document_chunk>'
+                        )
 
-        search_res = await tools["hybrid_search"](query=user_message, top_k=6)
-        for hit in search_res.get("hits", []):
-            hit_url = hit.get("url") or (
-                f"/documents?doc={hit['page_id']}"
-                if hit.get("document_type") == "user_document"
-                else f"/pages/{hit['page_id']}"
-            )
-            context_blocks.append(
-                f'<document_chunk page_id="{hit["page_id"]}" '
-                f'title="{hit.get("page_title", "")}" '
-                f'section="{hit.get("heading_path", "")}" '
-                f'version="{hit.get("page_version", 1)}" '
-                f'url="{hit_url}">\n'
-                f'{str(hit.get("snippet", ""))[:2000]}\n</document_chunk>'
-            )
+                search_res = await tools["hybrid_search"](query=user_message, top_k=6)
+                for hit in search_res.get("hits", []):
+                    hit_url = hit.get("url") or (
+                        f"/documents?doc={hit['page_id']}"
+                        if hit.get("document_type") == "user_document"
+                        else f"/pages/{hit['page_id']}"
+                    )
+                    context_blocks.append(
+                        f'<document_chunk page_id="{hit["page_id"]}" '
+                        f'title="{hit.get("page_title", "")}" '
+                        f'section="{hit.get("heading_path", "")}" '
+                        f'version="{hit.get("page_version", 1)}" '
+                        f'url="{hit_url}">\n'
+                        f'{str(hit.get("snippet", ""))[:2000]}\n</document_chunk>'
+                    )
+            finally:
+                trace_queue.put_nowait(None)
 
-        for t_item in ctx.tool_trace:
-            yield RovoStreamEvent(event="tool_status", data=t_item)
+        gather_task = asyncio.create_task(_gather_context())
+        try:
+            while True:
+                item = await trace_queue.get()
+                if item is None:
+                    break
+                yield RovoStreamEvent(event="tool_status", data=item)
+            await gather_task
+        finally:
+            ctx.trace_listener = prev_listener
+            if not gather_task.done():
+                gather_task.cancel()
 
         if ctx.citations:
             yield RovoStreamEvent(event="sources", data=self._sources_payload(ctx))
-
-        yield RovoStreamEvent(
-            event="agent_status",
-            data={
-                "agent": f"AntigravityCLI ({self.antigravity_model})",
-                "status": "Generating response...",
-            },
-        )
 
         system_prompt = (
             "You are Rovo, the intelligent AI assistant for TechInfoSpace. "
@@ -185,7 +196,34 @@ class RovoOrchestrator:
             "\n\n".join(context_blocks)
             or "(No authorized matching workspace documents found.)"
         )
+        ctx.record_tool_call(
+            "context_packing",
+            "completed",
+            (
+                f"{len(context_blocks)} document chunks packed ({len(packed):,} chars)"
+                if context_blocks
+                else "No matching chunks; using fallback prompt"
+            ),
+            stage="rag",
+        )
+        yield RovoStreamEvent(event="tool_status", data=ctx.tool_trace[-1])
+
         user_prompt = f"Authorized Workspace Context:\n{packed}\n\nUser Question:\n{user_message}"
+
+        yield RovoStreamEvent(
+            event="agent_status",
+            data={
+                "agent": f"AntigravityCLI ({self.antigravity_model})",
+                "status": "Generating response...",
+            },
+        )
+        ctx.record_tool_call(
+            "llm_generation",
+            "running",
+            f"Streaming {self.antigravity_model} via Antigravity CLI",
+            stage="llm",
+        )
+        yield RovoStreamEvent(event="tool_status", data=ctx.tool_trace[-1])
 
         generator = AntigravityCliTextGenerator(
             cli_bin=self.antigravity_cli_bin,
@@ -193,12 +231,35 @@ class RovoOrchestrator:
             timeout_seconds=self.timeout_seconds,
         )
         assembled_text = ""
+        t_gen = time.perf_counter()
+        ttft_ms: int | None = None
         try:
             async for delta in generator.stream_generate(system_prompt, user_prompt):
+                if ttft_ms is None:
+                    ttft_ms = int((time.perf_counter() - t_gen) * 1000)
                 assembled_text += delta
                 yield RovoStreamEvent(event="token", data={"delta": delta})
 
+            gen_ms = int((time.perf_counter() - t_gen) * 1000)
+            ttft_note = f", ttft={ttft_ms}ms" if ttft_ms is not None else ""
+            ctx.record_tool_call(
+                "llm_generation",
+                "completed",
+                f"Generated {len(assembled_text):,} chars{ttft_note}",
+                stage="llm",
+                duration_ms=gen_ms,
+            )
+            yield RovoStreamEvent(event="tool_status", data=ctx.tool_trace[-1])
+
             validated_citations = validate_citations(assembled_text, ctx.citations)
+            ctx.record_tool_call(
+                "citation_validation",
+                "completed",
+                f"{len(validated_citations)} verified citations attached",
+                stage="rag",
+            )
+            yield RovoStreamEvent(event="tool_status", data=ctx.tool_trace[-1])
+
             yield RovoStreamEvent(
                 event="done",
                 data={
@@ -210,9 +271,21 @@ class RovoOrchestrator:
                 },
             )
         except Exception as exc:
+            err_msg = str(exc) or exc.__class__.__name__
+            ctx.record_tool_call(
+                "llm_generation",
+                "error",
+                err_msg,
+                stage="llm",
+                duration_ms=int((time.perf_counter() - t_gen) * 1000),
+            )
+            yield RovoStreamEvent(event="tool_status", data=ctx.tool_trace[-1])
             yield RovoStreamEvent(
                 event="error",
-                data={"code": "ROVO_EXECUTION_ERROR", "message": str(exc)},
+                data={
+                    "code": "ROVO_EXECUTION_ERROR",
+                    "message": err_msg,
+                },
             )
 
     async def stream_chat(
@@ -334,10 +407,23 @@ class RovoOrchestrator:
                             assembled_text = chunk_text
                             yield RovoStreamEvent(event="token", data={"delta": chunk_text})
 
+            while seen_tools_count < len(ctx.tool_trace):
+                t_item = ctx.tool_trace[seen_tools_count]
+                seen_tools_count += 1
+                yield RovoStreamEvent(event="tool_status", data=t_item)
+
             for pending in ctx.pending_actions:
                 yield RovoStreamEvent(event="action_confirmation_required", data=pending)
 
             validated_citations = validate_citations(assembled_text, ctx.citations)
+            ctx.record_tool_call(
+                "citation_validation",
+                "completed",
+                f"{len(validated_citations)} verified citations attached",
+                stage="rag",
+            )
+            yield RovoStreamEvent(event="tool_status", data=ctx.tool_trace[-1])
+
             yield RovoStreamEvent(
                 event="done",
                 data={
@@ -351,5 +437,8 @@ class RovoOrchestrator:
         except Exception as exc:
             yield RovoStreamEvent(
                 event="error",
-                data={"code": "ROVO_EXECUTION_ERROR", "message": str(exc)},
+                data={
+                    "code": "ROVO_EXECUTION_ERROR",
+                    "message": str(exc) or exc.__class__.__name__,
+                },
             )

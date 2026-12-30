@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import json
+import time
+from collections.abc import Callable
 from uuid import UUID
 
 import redis.asyncio as aioredis
@@ -10,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ai_engine.embeddings.provider import EmbeddingProvider, embed_query_for_tenant
-from ai_engine.rag.retrieval.keyword_retriever import KeywordRetriever
+from ai_engine.rag.retrieval.keyword_retriever import KeywordCandidate, KeywordRetriever
 from ai_engine.rag.retrieval.query_processor import QueryProcessor
 from ai_engine.rag.retrieval.reranker import (
     LexicalCrossEncoderFallback,
@@ -143,20 +145,69 @@ class HybridRetriever:
         candidate_k: int = 40,
         exact_phrase: bool = False,
         min_score: float = 0.0,
+        on_step: Callable[[str, str, str, int | None], None] | None = None,
     ) -> list[RetrievedChunk]:
         """Run hybrid search with RRF, strict ACL filtering, deduplication, and reranking."""
+
+        def _log(step: str, status: str, detail: str = "", duration_ms: int | None = None) -> None:
+            if on_step is not None:
+                on_step(step, status, detail, duration_ms)
+
+        t_q = time.perf_counter()
         processed = await self.query_processor.process(query)
+        q_ms = int((time.perf_counter() - t_q) * 1000)
         if not processed.requires_rag:
+            _log(
+                "query_classification",
+                "skipped",
+                f"intent={processed.intent} (RAG skipped for conversational query)",
+                q_ms,
+            )
             return []
+
+        rewrite_note = (
+            f" -> '{processed.rewritten}'"
+            if processed.rewritten != processed.original.strip()
+            else ""
+        )
+        _log(
+            "query_classification",
+            "completed",
+            (
+                f"intent={processed.intent}, weights(dense={processed.dense_weight}, "
+                f"keyword={processed.keyword_weight}){rewrite_note}"
+            ),
+            q_ms,
+        )
 
         perm_epoch = await self._get_perm_epoch(workspace_id)
         cache_k = _cache_key(
             workspace_id, perm_epoch, user_id, processed.rewritten, space_id, top_k
         )
         if not exact_phrase:
+            t_cache = time.perf_counter()
             cached = await self._get_cached(cache_k)
+            cache_ms = int((time.perf_counter() - t_cache) * 1000)
             if cached is not None:
+                _log(
+                    "cache_lookup",
+                    "completed",
+                    f"Redis cache hit ({len(cached)} chunks, perm_epoch={perm_epoch})",
+                    cache_ms,
+                )
                 return cached
+            _log(
+                "cache_lookup",
+                "completed",
+                (
+                    f"Cache miss (perm_epoch={perm_epoch})"
+                    if self.redis_url
+                    else "Cache disabled (no Redis)"
+                ),
+                cache_ms,
+            )
+        else:
+            _log("cache_lookup", "skipped", "Bypassed for exact_phrase query", None)
 
         ver_row = (
             await db.execute(
@@ -166,6 +217,10 @@ class HybridRetriever:
                 )
             )
         ).first()
+        if ver_row is None:
+            _log("index_check", "skipped", "No active RAG vector index; using keyword FTS only", None)
+        else:
+            _log("index_check", "completed", f"Active index: {ver_row.chroma_collection}", None)
 
         where_filter = build_vector_where_filter(
             workspace_id, space_id=space_id, user_id=user_id
@@ -173,28 +228,43 @@ class HybridRetriever:
 
         async def _run_dense() -> list[VectorQueryResult]:
             if ver_row is None:
+                _log("query_embedding", "skipped", "No active RAG vector index", None)
+                _log("dense_search", "skipped", "0 vector candidates", None)
                 return []
+            t_emb = time.perf_counter()
             vec = await embed_query_for_tenant(
                 self.embedding_provider, processed.rewritten, tenant_id=str(workspace_id)
             )
-            return await self.vector_store.query_dense(
+            emb_ms = int((time.perf_counter() - t_emb) * 1000)
+            _log("query_embedding", "completed", f"Embedded query ({len(vec)} dims)", emb_ms)
+
+            t_dense = time.perf_counter()
+            hits = await self.vector_store.query_dense(
                 str(ver_row.chroma_collection),
                 vec,
                 top_k=candidate_k,
                 where=where_filter,
             )
+            dense_ms = int((time.perf_counter() - t_dense) * 1000)
+            top_score = f", top_score={hits[0].score:.3f}" if hits else ""
+            _log("dense_search", "completed", f"{len(hits)} vector candidates{top_score}", dense_ms)
+            return hits
 
-        dense_results, keyword_results = await asyncio.gather(
-            _run_dense(),
-            self.keyword_retriever.search(
+        async def _run_keyword() -> list[KeywordCandidate]:
+            t_kw = time.perf_counter()
+            kw_hits = await self.keyword_retriever.search(
                 db,
                 query=processed.rewritten,
                 workspace_id=workspace_id,
                 space_id=space_id,
                 top_k=candidate_k,
                 exact_phrase=exact_phrase,
-            ),
-        )
+            )
+            kw_ms = int((time.perf_counter() - t_kw) * 1000)
+            _log("keyword_search", "completed", f"{len(kw_hits)} FTS keyword candidates", kw_ms)
+            return kw_hits
+
+        dense_results, keyword_results = await asyncio.gather(_run_dense(), _run_keyword())
 
         # Build unified candidate map keyed by chunk_id
         rrf_scores: dict[str, float] = {}
@@ -241,15 +311,34 @@ class HybridRetriever:
                 )
 
         if not chunk_map:
+            _log("rrf_fusion", "completed", "0 candidate chunks found", None)
             return []
 
+        _log(
+            "rrf_fusion",
+            "completed",
+            f"Fused {len(chunk_map)} unique chunks (rrf_k={self.rrf_k})",
+            None,
+        )
+
         # Mandatory PostgreSQL ACL revalidation before reranking or LLM exposure
+        t_acl = time.perf_counter()
         all_page_ids = list({c.page_id for c in chunk_map.values()})
         allowed_pages = await acl_filter(all_page_ids)
+        acl_ms = int((time.perf_counter() - t_acl) * 1000)
 
         authorized_candidates = [
             chunk for chunk in chunk_map.values() if chunk.page_id in allowed_pages
         ]
+        _log(
+            "acl_revalidation",
+            "completed",
+            (
+                f"{len(allowed_pages)}/{len(all_page_ids)} pages authorized "
+                f"({len(authorized_candidates)} chunks kept)"
+            ),
+            acl_ms,
+        )
         if not authorized_candidates:
             return []
 
@@ -266,6 +355,14 @@ class HybridRetriever:
             seen_texts.add(norm)
             deduped.append(cand)
 
+        _log(
+            "deduplication",
+            "completed",
+            f"{len(authorized_candidates)} -> {len(deduped)} unique chunks",
+            None,
+        )
+
+        t_rr = time.perf_counter()
         rerank_inputs = [
             RerankCandidate(
                 chunk_id=c.chunk_id,
@@ -277,6 +374,7 @@ class HybridRetriever:
         reranked = await self.reranker.rerank(
             processed.rewritten, rerank_inputs, top_k=top_k
         )
+        rr_ms = int((time.perf_counter() - t_rr) * 1000)
         final_chunks: list[RetrievedChunk] = []
         for rr in reranked:
             if rr.score < min_score:
@@ -296,6 +394,16 @@ class HybridRetriever:
                     metadata=base.metadata,
                 )
             )
+
+        top_titles = ", ".join(
+            f"{c.page_title or 'Untitled'} ({c.score:.3f})" for c in final_chunks[:3]
+        )
+        _log(
+            "reranking",
+            "completed",
+            f"Selected top {len(final_chunks)} chunks" + (f": {top_titles}" if top_titles else ""),
+            rr_ms,
+        )
 
         if not exact_phrase:
             await self._set_cached(cache_k, final_chunks)

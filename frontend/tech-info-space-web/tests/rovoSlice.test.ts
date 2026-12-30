@@ -3,7 +3,9 @@ import { makeStore } from "@/store";
 import {
   abortStreamingTurn,
   addPendingAction,
+  addToolTrace,
   appendTokenDelta,
+  failStreamingTurn,
   finishStreamingTurn,
   setMessageSources,
   startStreamingTurn,
@@ -73,5 +75,38 @@ describe("rovoSlice streaming state", () => {
     expect(store.getState().rovo.isStreaming).toBe(false);
     expect(store.getState().rovo.messages[1].status).toBe("aborted");
     expect(store.getState().rovo.pendingActions).toHaveLength(1);
+  });
+
+  it("tracks step-by-step RAG pipeline logs and preserves them on finish or error", () => {
+    const store = makeStore();
+    store.dispatch(startStreamingTurn({ userMessage: "How does auth work?", tempAssistantId: "tmp-3" }));
+
+    store.dispatch(addToolTrace({ tool: "hybrid_search", status: "running", detail: "How does auth work?" }));
+    store.dispatch(
+      addToolTrace({
+        tool: "query_classification",
+        status: "completed",
+        detail: "intent=semantic_conceptual",
+        duration_ms: 1,
+      }),
+    );
+    store.dispatch(addToolTrace({ tool: "llm_generation", status: "running", detail: "Streaming..." }));
+    store.dispatch(
+      addToolTrace({
+        tool: "llm_generation",
+        status: "completed",
+        detail: "Generated 42 chars",
+        duration_ms: 210,
+      }),
+    );
+
+    // Consecutive running->completed updates in place; earlier bracketed hybrid_search remains
+    expect(store.getState().rovo.toolTrace).toHaveLength(3);
+    expect(store.getState().rovo.messages[1].agent_trace).toHaveLength(3);
+    expect(store.getState().rovo.toolTrace[2].status).toBe("completed");
+
+    store.dispatch(failStreamingTurn({ tempAssistantId: "tmp-3", error: "CLI failed" }));
+    expect(store.getState().rovo.messages[1].status).toBe("error");
+    expect(store.getState().rovo.messages[1].agent_trace).toHaveLength(3);
   });
 });

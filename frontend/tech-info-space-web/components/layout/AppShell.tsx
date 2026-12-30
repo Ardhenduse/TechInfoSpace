@@ -91,21 +91,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Left Navigation Sidebar */}
-      <aside
-        className={cn(
-          "flex flex-col border-r border-slate-200 bg-white transition-all duration-200 dark:border-slate-800 dark:bg-slate-900",
-          sidebarCollapsed ? "w-16" : "w-72",
-        )}
-      >
-        <div className="flex h-14 items-center justify-between border-b border-slate-200 px-3 dark:border-slate-800">
-          <Link href="/dashboard" className="flex items-center gap-2 font-semibold">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
-              <BookOpen className="h-4 w-4" />
-            </div>
-            {!sidebarCollapsed && <span className="truncate text-sm">TechInfoSpace</span>}
-          </Link>
+    <div className="flex h-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {/* Fixed Full-Width Top Header */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-2">
           <Button
             variant="ghost"
             size="sm"
@@ -119,11 +108,62 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <ChevronLeft className="h-4 w-4" />
             )}
           </Button>
+          <Link href="/dashboard" className="flex items-center gap-2 font-semibold">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
+              <BookOpen className="h-4 w-4" />
+            </div>
+            <span className="hidden text-sm sm:inline">TechInfoSpace</span>
+          </Link>
         </div>
+
+        <form onSubmit={handleHeaderSearch} className="flex w-full max-w-xl items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-950">
+          <Search className="h-4 w-4 shrink-0 text-slate-400" />
+          <input
+            type="search"
+            placeholder="Search knowledge base (Enter)..."
+            value={headerQuery}
+            onChange={(e) => setHeaderQuery(e.target.value)}
+            className="w-full bg-transparent text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+          />
+        </form>
+
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => dispatch(setRovoPanelOpen(!rovoPanelOpen))}
+          >
+            <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+            <span className="hidden sm:inline">Ask Rovo</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Toggle color theme"
+            onClick={handleToggleTheme}
+          >
+            {theme === "dark" ? (
+              <Sun className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Moon className="h-4 w-4" />
+            )}
+          </Button>
+        </div>
+      </header>
+
+      {/* 3-Column Viewport-Locked Body: Fixed Left Sidebar | Scrollable Middle | Fixed Right Sidebar */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        {/* Left Navigation Sidebar (fixed to screen height) */}
+        <aside
+          className={cn(
+            "flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white transition-all duration-200 dark:border-slate-800 dark:bg-slate-900",
+            sidebarCollapsed ? "w-16" : "w-64 lg:w-72",
+          )}
+        >
 
         {/* Workspace Selector */}
         {!sidebarCollapsed && (
-          <div className="border-b border-slate-200 p-3 dark:border-slate-800">
+          <div className="shrink-0 border-b border-slate-200 p-3 dark:border-slate-800">
             <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               Workspace
             </label>
@@ -142,7 +182,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        <nav className="flex-1 space-y-1 overflow-y-auto p-2">
+        <nav className="flex-1 min-h-0 space-y-1 overflow-y-auto p-2">
           <Link
             href="/dashboard"
             className={cn(
@@ -270,7 +310,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </nav>
 
-        <div className="border-t border-slate-200 p-3 dark:border-slate-800">
+        <div className="shrink-0 border-t border-slate-200 p-3 dark:border-slate-800">
           {!sidebarCollapsed && user && (
             <div className="mb-2 truncate text-xs text-slate-500 dark:text-slate-400">
               <div className="font-medium text-slate-800 dark:text-slate-200">
@@ -291,52 +331,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      {/* Main Content Area */}
-      <div className="flex flex-1 flex-col min-w-0">
-        <header className="flex h-14 items-center justify-between border-b border-slate-200 bg-white px-6 dark:border-slate-800 dark:bg-slate-900">
-          <form onSubmit={handleHeaderSearch} className="flex w-full max-w-md items-center gap-2">
-            <Search className="h-4 w-4 shrink-0 text-slate-400" />
-            <input
-              type="search"
-              placeholder="Search knowledge base (Enter)..."
-              value={headerQuery}
-              onChange={(e) => setHeaderQuery(e.target.value)}
-              className="w-full bg-transparent text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
-            />
-          </form>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => dispatch(setRovoPanelOpen(!rovoPanelOpen))}
-            >
-              <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-              <span className="hidden sm:inline">Rovo AI</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label="Toggle color theme"
-              onClick={handleToggleTheme}
-            >
-              {theme === "dark" ? (
-                <Sun className="h-4 w-4 text-amber-400" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </Button>
-          </div>
-        </header>
+        {/* Scrollable Middle Content Area */}
+        <main className="flex-1 min-w-0 min-h-0 overflow-y-auto p-6">{children}</main>
 
-        <div className="flex flex-1 overflow-hidden">
-          <main className="flex-1 overflow-y-auto p-6">{children}</main>
-
-          {rovoPanelOpen && pathname !== "/rovo" && (
-            <aside className="hidden w-96 flex-col border-l border-slate-200 bg-white p-4 xl:flex dark:border-slate-800 dark:bg-slate-900">
-              <RovoChatWidget compact />
-            </aside>
-          )}
-        </div>
+        {/* Right Rovo Sidebar (fixed to screen height) */}
+        {rovoPanelOpen && pathname !== "/rovo" && (
+          <aside className="hidden h-full min-h-0 shrink-0 flex-col overflow-hidden border-l border-slate-200 bg-white p-4 lg:flex lg:w-80 xl:w-96 dark:border-slate-800 dark:bg-slate-900">
+            <RovoChatWidget compact />
+          </aside>
+        )}
       </div>
     </div>
   );

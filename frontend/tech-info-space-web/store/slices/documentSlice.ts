@@ -2,6 +2,7 @@ import { createSlice } from "@reduxjs/toolkit";
 import {
   deleteUserDocumentThunk,
   fetchUserDocumentsThunk,
+  pollUserDocumentsThunk,
   reindexUserDocumentThunk,
   uploadUserDocumentThunk,
 } from "@/store/thunks/documentThunks";
@@ -44,6 +45,9 @@ const documentSlice = createSlice({
       .addCase(fetchUserDocumentsThunk.rejected, (state, action) => {
         state.loading = false;
         state.error = (action.payload as string) ?? "Failed to load documents.";
+      })
+      .addCase(pollUserDocumentsThunk.fulfilled, (state, action) => {
+        state.items = action.payload;
       })
       .addCase(uploadUserDocumentThunk.pending, (state) => {
         state.uploading = true;

@@ -213,7 +213,7 @@ export const rovoService = {
             );
             break;
           case "error":
-            callbacks.onError(String(payload.message ?? "Streaming error"));
+            callbacks.onError(String(payload.message || "Streaming error"));
             break;
         }
       }

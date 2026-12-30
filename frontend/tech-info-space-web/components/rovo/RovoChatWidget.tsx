@@ -3,15 +3,20 @@
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import {
+  Activity,
+  AlertCircle,
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   FileText,
+  Loader2,
   MessageSquarePlus,
+  MinusCircle,
   RefreshCw,
   Send,
   Square,
-  Wrench,
   X,
 } from "lucide-react";
 import { MarkdownViewer } from "@/components/page/MarkdownViewer";
@@ -19,6 +24,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import type { RovoToolTrace } from "@/types/rovo";
 import { startNewConversation } from "@/store/slices/rovoSlice";
 import {
   confirmRovoActionThunk,
@@ -34,6 +40,150 @@ const SUGGESTED_PROMPTS = [
   "Compare our core technical documents",
   "Find outdated or incomplete documentation",
 ];
+
+const PIPELINE_STEP_LABELS: Record<string, string> = {
+  hybrid_search: "Hybrid Search",
+  semantic_search: "Semantic Search",
+  search_pages: "Keyword Search",
+  get_page: "Read Context Page",
+  query_classification: "Query Classification",
+  cache_lookup: "Cache Lookup",
+  index_check: "RAG Index Check",
+  query_embedding: "Query Embedding",
+  dense_search: "Dense Vector Search",
+  keyword_search: "Keyword FTS Search",
+  rrf_fusion: "RRF Fusion",
+  acl_revalidation: "ACL Permission Check",
+  deduplication: "Chunk Deduplication",
+  reranking: "Cross-Encoder Rerank",
+  context_packing: "Context Packing",
+  llm_generation: "LLM Generation",
+  citation_validation: "Citation Validation",
+};
+
+function formatStepLabel(tool: string): string {
+  if (PIPELINE_STEP_LABELS[tool]) return PIPELINE_STEP_LABELS[tool];
+  return tool
+    .split("_")
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ""))
+    .join(" ");
+}
+
+function formatDurationMs(ms?: number): string | null {
+  if (ms === undefined || ms === null) return null;
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(2)}s`;
+}
+
+function RagPipelineLog({
+  steps,
+  isStreaming,
+  agentStatus,
+}: {
+  steps: RovoToolTrace[];
+  isStreaming: boolean;
+  agentStatus: string | null;
+}) {
+  const [expanded, setExpanded] = useState(isStreaming);
+
+  useEffect(() => {
+    if (isStreaming) {
+      setExpanded(true);
+    }
+  }, [isStreaming]);
+
+  if (steps.length === 0 && !(isStreaming && agentStatus)) {
+    return null;
+  }
+
+  const maxElapsedMs = steps.reduce(
+    (max, item) => (typeof item.elapsed_ms === "number" && item.elapsed_ms > max ? item.elapsed_ms : max),
+    0,
+  );
+  const totalLabel = maxElapsedMs > 0 ? formatDurationMs(maxElapsedMs) : null;
+  const hasError = steps.some((s) => s.status === "error" || s.status === "blocked");
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50/80 text-[11px] dark:border-slate-800 dark:bg-slate-900/70">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100"
+      >
+        <span className="flex items-center gap-1.5 truncate">
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          )}
+          <Activity
+            className={`h-3.5 w-3.5 shrink-0 ${
+              hasError ? "text-red-500" : isStreaming ? "animate-pulse text-blue-500" : "text-blue-500"
+            }`}
+          />
+          <span>RAG Pipeline Log</span>
+          <span className="text-[10px] font-normal text-slate-400">
+            ({steps.length} {steps.length === 1 ? "step" : "steps"}
+            {totalLabel ? ` · ${totalLabel}` : ""})
+          </span>
+        </span>
+        {isStreaming && agentStatus && (
+          <span className="truncate text-[10px] font-normal text-blue-600 dark:text-blue-400">
+            {agentStatus}
+          </span>
+        )}
+      </button>
+
+      {expanded && (
+        <div className="space-y-1 border-t border-slate-200 px-2.5 py-2 dark:border-slate-800">
+          {steps.length === 0 && isStreaming && agentStatus && (
+            <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-blue-500" />
+              <span>{agentStatus}</span>
+            </div>
+          )}
+          {steps.map((step, idx) => {
+            const dur = formatDurationMs(step.duration_ms);
+            const elapsed = formatDurationMs(step.elapsed_ms);
+            return (
+              <div
+                key={`${step.tool}-${idx}`}
+                className="flex items-start justify-between gap-2 text-[11px] leading-snug"
+              >
+                <div className="flex min-w-0 items-start gap-1.5">
+                  {step.status === "running" ? (
+                    <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-blue-500" />
+                  ) : step.status === "error" || step.status === "blocked" ? (
+                    <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-red-500" />
+                  ) : step.status === "skipped" ? (
+                    <MinusCircle className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+                  ) : (
+                    <Check className="mt-0.5 h-3 w-3 shrink-0 text-emerald-500" />
+                  )}
+                  <div className="min-w-0">
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
+                      {formatStepLabel(step.tool)}
+                    </span>
+                    {step.detail && (
+                      <span className="ml-1.5 break-words text-slate-500 dark:text-slate-400">
+                        {step.detail}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {(dur || elapsed) && (
+                  <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                    {dur ?? `+${elapsed}`}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function RovoChatWidget({ compact = false }: { compact?: boolean }) {
   const dispatch = useAppDispatch();
@@ -90,9 +240,9 @@ export function RovoChatWidget({ compact = false }: { compact?: boolean }) {
   };
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {/* Header Controls */}
-      <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div className="flex items-center gap-2 text-sm font-semibold">
           <Bot className="h-4 w-4 text-blue-600 dark:text-blue-400" />
           <span>Rovo AI</span>
@@ -127,7 +277,7 @@ export function RovoChatWidget({ compact = false }: { compact?: boolean }) {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 space-y-4 overflow-y-auto py-4">
+      <div className="flex-1 min-h-0 space-y-4 overflow-y-auto py-4">
         {messages.length === 0 && (
           <div className="space-y-3">
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -162,6 +312,12 @@ export function RovoChatWidget({ compact = false }: { compact?: boolean }) {
               <p className="whitespace-pre-wrap">{msg.content}</p>
             ) : (
               <div className="space-y-2.5">
+                <RagPipelineLog
+                  steps={msg.status === "streaming" ? toolTrace : msg.agent_trace}
+                  isStreaming={msg.status === "streaming" && isStreaming}
+                  agentStatus={msg.status === "streaming" ? agentStatus : null}
+                />
+
                 {msg.content ? (
                   <MarkdownViewer content={msg.content} />
                 ) : (
@@ -215,21 +371,6 @@ export function RovoChatWidget({ compact = false }: { compact?: boolean }) {
           </div>
         ))}
 
-        {/* Live Agent & Tool Activity */}
-        {isStreaming && (agentStatus || toolTrace.length > 0) && (
-          <div className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-            {agentStatus && <div className="font-medium">{agentStatus}</div>}
-            {toolTrace.map((t, i) => (
-              <div key={`${t.tool}-${i}`} className="flex items-center gap-1.5">
-                <Wrench className="h-3 w-3 text-blue-500" />
-                <span>
-                  {t.tool}: {t.status} {t.detail ? `(${t.detail})` : ""}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
         {/* Human-in-the-loop Pending Write/Delete Confirmations */}
         {pendingActions.map((act) => (
           <div
@@ -280,7 +421,7 @@ export function RovoChatWidget({ compact = false }: { compact?: boolean }) {
       {/* Input Composer */}
       <form
         onSubmit={handleSubmit}
-        className="flex items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800"
+        className="flex shrink-0 items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800"
       >
         <Input
           placeholder={

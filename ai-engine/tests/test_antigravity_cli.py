@@ -160,7 +160,58 @@ async def test_rovo_orchestrator_streams_via_antigravity_cli(
     done_data = events[-1].data
     assert f"[{allowed_id}]" in done_data["content"]
     assert [c["page_id"] for c in done_data["citations"]] == [allowed_id]
+    trace_tools = [t["tool"] for t in done_data["tool_trace"]]
+    assert "hybrid_search" in trace_tools
+    assert "context_packing" in trace_tools
+    assert "llm_generation" in trace_tools
+    assert "citation_validation" in trace_tools
     assert "gemini-4-carbon" in captured["cmd"]
     # Verify untrusted RAG delimiter is present in the prompt passed to agy -p
     prompt_arg = captured["cmd"][captured["cmd"].index("-p") + 1]
     assert f'<document_chunk page_id="{allowed_id}"' in prompt_arg
+
+
+@pytest.mark.asyncio
+async def test_antigravity_cli_falls_back_to_popen_on_not_implemented(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    async def raise_not_implemented(*_args: Any, **_kwargs: Any) -> Any:
+        raise NotImplementedError()
+
+    monkeypatch.setattr("shutil.which", lambda _name: sys.executable)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", raise_not_implemented)
+
+    gen = AntigravityCliTextGenerator(cli_bin="agy", model_name="gemini-4-hydrogen")
+    monkeypatch.setattr(
+        gen,
+        "_build_args",
+        lambda _prompt: (
+            sys.executable,
+            ["-c", "import sys; sys.stdout.write('Hello '); sys.stdout.flush(); sys.stdout.write('world!')"],
+        ),
+    )
+
+    # Verify generate() fallback
+    out = await gen.generate("sys", "usr")
+    assert out == "Hello world!"
+
+    # Verify stream_generate() fallback
+    chunks = [c async for c in gen.stream_generate("sys", "usr")]
+    assert "".join(chunks) == "Hello world!"
+
+    # Verify non-zero exit code raises RuntimeError in fallback
+    monkeypatch.setattr(
+        gen,
+        "_build_args",
+        lambda _prompt: (
+            sys.executable,
+            ["-c", "import sys; sys.stderr.write('auth failed'); sys.exit(2)"],
+        ),
+    )
+    with pytest.raises(RuntimeError, match="exited with status 2: auth failed"):
+        await gen.generate("sys", "usr")
+
+    with pytest.raises(RuntimeError, match="exited with status 2: auth failed"):
+        _ = [c async for c in gen.stream_generate("sys", "usr")]

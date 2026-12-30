@@ -1,5 +1,7 @@
 """Permission-aware hybrid/semantic/keyword search service integrating ai-engine."""
 
+import time
+from collections.abc import Callable
 from uuid import UUID
 
 from ai_engine.embeddings.cache import build_embedding_cache
@@ -90,6 +92,7 @@ async def search_workspace(
     mode: str = "hybrid",
     exact_phrase: bool = False,
     limit: int = 10,
+    on_step: Callable[[str, str, str, int | None], None] | None = None,
 ) -> SearchResponse:
     """Execute permission-aware hybrid, semantic, or keyword search."""
     await require_workspace_role(db, user=user, workspace_id=workspace_id)
@@ -100,6 +103,7 @@ async def search_workspace(
         return SearchResponse(query=query, mode=mode, total=0, hits=[])
 
     if mode == "keyword":
+        t_kw = time.perf_counter()
         stmt = (
             select(Page)
             .where(
@@ -130,6 +134,13 @@ async def search_workspace(
                 )
                 if len(hits) >= limit:
                     break
+        if on_step is not None:
+            on_step(
+                "keyword_search",
+                "completed",
+                f"{len(hits)} title matches",
+                int((time.perf_counter() - t_kw) * 1000),
+            )
         return SearchResponse(query=cleaned, mode=mode, total=len(hits), hits=hits)
 
     async def _acl_filter(page_ids: list[UUID]) -> set[UUID]:
@@ -137,6 +148,7 @@ async def search_workspace(
             db, user=user, resource_ids=page_ids, workspace_id=workspace_id
         )
 
+    step_kwargs = {"on_step": on_step} if on_step is not None else {}
     if mode == "semantic":
         chunks = await get_semantic_retriever().search(
             db,
@@ -146,6 +158,7 @@ async def search_workspace(
             space_id=space_id,
             acl_filter=_acl_filter,
             top_k=limit,
+            **step_kwargs,
         )
     else:
         chunks = await get_hybrid_retriever().search(
@@ -157,6 +170,7 @@ async def search_workspace(
             acl_filter=_acl_filter,
             top_k=limit,
             exact_phrase=exact_phrase,
+            **step_kwargs,
         )
 
     hits = [

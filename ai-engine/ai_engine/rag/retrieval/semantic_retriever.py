@@ -1,5 +1,6 @@
 """Permission-aware semantic vector retriever (Phase 3)."""
 
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -53,8 +54,14 @@ class SemanticRetriever:
         space_id: UUID | None = None,
         top_k: int = 10,
         candidate_multiplier: int = 4,
+        on_step: Callable[[str, str, str, int | None], None] | None = None,
     ) -> list[RetrievedChunk]:
         """Embed query, fetch top candidates from VectorStore, and filter strictly via DB ACLs."""
+
+        def _log(step: str, status: str, detail: str = "", duration_ms: int | None = None) -> None:
+            if on_step is not None:
+                on_step(step, status, detail, duration_ms)
+
         ver_row = (
             await db.execute(
                 text(
@@ -64,26 +71,49 @@ class SemanticRetriever:
             )
         ).first()
         if ver_row is None:
+            _log("index_check", "skipped", "No active RAG vector index", None)
             return []
+        _log("index_check", "completed", f"Active index: {ver_row.chroma_collection}", None)
 
+        t_emb = time.perf_counter()
         query_vec = await embed_query_for_tenant(
             self.embedding_provider, query, tenant_id=str(workspace_id)
+        )
+        _log(
+            "query_embedding",
+            "completed",
+            f"Embedded query ({len(query_vec)} dims)",
+            int((time.perf_counter() - t_emb) * 1000),
         )
         where_filter = build_vector_where_filter(
             workspace_id, space_id=space_id, user_id=user_id
         )
 
+        t_dense = time.perf_counter()
         candidates = await self.vector_store.query_dense(
             str(ver_row.chroma_collection),
             query_vec,
             top_k=max(top_k * candidate_multiplier, 30),
             where=where_filter,
         )
+        _log(
+            "dense_search",
+            "completed",
+            f"{len(candidates)} vector candidates",
+            int((time.perf_counter() - t_dense) * 1000),
+        )
         if not candidates:
             return []
 
+        t_acl = time.perf_counter()
         candidate_page_ids = list({UUID(str(c.metadata["page_id"])) for c in candidates})
         allowed_pages = await acl_filter(candidate_page_ids)
+        _log(
+            "acl_revalidation",
+            "completed",
+            f"{len(allowed_pages)}/{len(candidate_page_ids)} pages authorized",
+            int((time.perf_counter() - t_acl) * 1000),
+        )
 
         authorized: list[RetrievedChunk] = []
         for item in candidates:

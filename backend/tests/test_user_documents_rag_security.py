@@ -292,6 +292,23 @@ async def test_user_document_upload_rag_delete_and_strict_user_isolation(
             headers=alice_headers,
         )
         assert alice_doc_id not in {h["page_id"] for h in after_search.json()["hits"]}
+
+        # 8. Async upload returns immediately with status='indexing' and schedules background RAG
+        scheduled: list[dict[str, object]] = []
+
+        async def fake_bg_task(**kwargs: object) -> None:
+            scheduled.append(kwargs)
+
+        monkeypatch.setattr(user_document_service, "_run_indexing_background", fake_bg_task)
+        async_up = await client.post(
+            "/api/v1/documents",
+            data={"workspace_id": ws_id, "async_rag": "true"},
+            files={"file": ("fast_async.pdf", b"Async PDF content", "application/pdf")},
+            headers=alice_headers,
+        )
+        assert async_up.status_code == 201
+        assert async_up.json()["status"] == "indexing"
+        assert len(scheduled) == 1
     finally:
         user_document_service.set_user_document_indexing_override(None)
         search_service.set_search_overrides()

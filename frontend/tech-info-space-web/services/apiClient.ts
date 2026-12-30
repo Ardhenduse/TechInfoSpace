@@ -20,7 +20,7 @@ export const apiClient = axios.create({
   headers: {
     "Content-Type": "application/json",
   },
-  timeout: 30000,
+  timeout: 0,
 });
 
 let refreshPromise: Promise<string | null> | null = null;

@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { BookOpen } from "lucide-react";
+import { BookOpen, UserCheck } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -26,6 +27,33 @@ interface AuthFormProps {
   mode: "login" | "register";
 }
 
+const DEV_QUICK_LOGIN_USERS = [
+  {
+    full_name: "Dev Admin",
+    email: "dev.admin@techinfospace.dev",
+    role_label: "System Admin",
+    isAdmin: true,
+  },
+  {
+    full_name: "Dev Editor",
+    email: "dev.editor@techinfospace.dev",
+    role_label: "Editor",
+    isAdmin: false,
+  },
+  {
+    full_name: "Dev Contributor",
+    email: "dev.contributor@techinfospace.dev",
+    role_label: "Contributor",
+    isAdmin: false,
+  },
+  {
+    full_name: "Dev Viewer",
+    email: "dev.viewer@techinfospace.dev",
+    role_label: "Viewer",
+    isAdmin: false,
+  },
+] as const;
+
 export function AuthForm({ mode }: AuthFormProps) {
   const router = useRouter();
   const dispatch = useAppDispatch();
@@ -38,6 +66,9 @@ export function AuthForm({ mode }: AuthFormProps) {
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
 
+  const isDevQuickLoginEnabled =
+    mode === "login" && process.env.NODE_ENV !== "production";
+
   useEffect(() => {
     dispatch(clearAuthError());
   }, [dispatch, mode]);
@@ -47,6 +78,10 @@ export function AuthForm({ mode }: AuthFormProps) {
       router.replace("/dashboard");
     }
   }, [isAuthenticated, router]);
+
+  const handleDevLogin = async (devEmail: string) => {
+    await dispatch(loginThunk({ email: devEmail, password: "DevUser123!" }));
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -154,6 +189,47 @@ export function AuthForm({ mode }: AuthFormProps) {
                   : "Create account"}
             </Button>
           </form>
+
+          {isDevQuickLoginEnabled && (
+            <div className="mt-6 border-t border-slate-200 pt-4 dark:border-slate-800">
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  <UserCheck className="h-3.5 w-3.5 text-blue-600" />
+                  Development Quick Login
+                </span>
+                <Badge variant="warning" className="text-[10px]">
+                  Dev Only
+                </Badge>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {DEV_QUICK_LOGIN_USERS.map((devUser) => (
+                  <Button
+                    key={devUser.email}
+                    type="button"
+                    variant="outline"
+                    disabled={isLoading}
+                    onClick={() => void handleDevLogin(devUser.email)}
+                    className="h-auto flex-col items-start gap-0.5 px-3 py-2 text-left"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {devUser.full_name}
+                      </span>
+                      <Badge
+                        variant={devUser.isAdmin ? "success" : "default"}
+                        className="shrink-0 text-[10px]"
+                      >
+                        {devUser.role_label}
+                      </Badge>
+                    </div>
+                    <span className="w-full truncate text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                      {devUser.email}
+                    </span>
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <p className="mt-5 text-center text-xs text-slate-500 dark:text-slate-400">
             {mode === "login" ? (

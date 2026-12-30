@@ -2,7 +2,7 @@
 
 import difflib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -78,6 +78,13 @@ class BackendRovoAdapter:
         self.user = user
         self.workspace_id = workspace_id
         self.conversation_id = conversation_id
+        self._trace_callback: Callable[[str, str, str, int | None], None] | None = None
+
+    def set_trace_callback(
+        self, callback: Callable[[str, str, str, int | None], None] | None
+    ) -> None:
+        """Attach a callback receiving granular RAG retrieval step events."""
+        self._trace_callback = callback
 
     async def assert_in_tenant(self, *, resource_type: str, resource_id: str) -> None:
         """Enforce that any ADK-referenced space, page, or user document belongs to this tenant."""
@@ -121,6 +128,7 @@ class BackendRovoAdapter:
             space_id=sid,
             mode=mode,
             limit=limit,
+            on_step=self._trace_callback,
         )
         return [
             {
@@ -451,6 +459,11 @@ async def stream_rovo_chat(
         backend=adapter,
         access_token=getattr(request.state, "access_token", None),
         token_claims=dict(getattr(request.state, "token_claims", {}) or {}),
+    )
+    adapter.set_trace_callback(
+        lambda step, status, detail, duration_ms=None: ctx.record_tool_call(
+            step, status, detail, stage="rag", duration_ms=duration_ms
+        )
     )
     orchestrator = get_orchestrator()
     settings = get_settings()

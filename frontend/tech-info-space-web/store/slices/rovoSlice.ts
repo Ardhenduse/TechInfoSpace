@@ -75,7 +75,23 @@ const rovoSlice = createSlice({
       state.agentStatus = `${action.payload.agent}: ${action.payload.status}`;
     },
     addToolTrace(state, action: PayloadAction<RovoToolTrace>) {
-      state.toolTrace.push(action.payload);
+      const last = state.toolTrace[state.toolTrace.length - 1];
+      if (
+        last &&
+        last.tool === action.payload.tool &&
+        last.status === "running" &&
+        action.payload.status !== "running"
+      ) {
+        state.toolTrace[state.toolTrace.length - 1] = action.payload;
+      } else {
+        state.toolTrace.push(action.payload);
+      }
+      const streamingMsg = [...state.messages]
+        .reverse()
+        .find((m) => m.role === "assistant" && m.status === "streaming");
+      if (streamingMsg) {
+        streamingMsg.agent_trace = [...state.toolTrace];
+      }
     },
     setMessageSources(
       state,
@@ -123,6 +139,7 @@ const rovoSlice = createSlice({
       state.agentStatus = null;
       const msg = state.messages.find((m) => m.id === action.payload.tempAssistantId);
       if (msg && msg.status === "streaming") {
+        msg.agent_trace = [...state.toolTrace];
         msg.status = "aborted";
       }
     },
@@ -135,6 +152,7 @@ const rovoSlice = createSlice({
       state.error = action.payload.error;
       const msg = state.messages.find((m) => m.id === action.payload.tempAssistantId);
       if (msg) {
+        msg.agent_trace = [...state.toolTrace];
         msg.status = "error";
         if (!msg.content) {
           msg.content = `Error: ${action.payload.error}`;
