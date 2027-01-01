@@ -52,6 +52,12 @@ def _get_indexing_service() -> IndexingService:
         vector_store=build_vector_store(
             provider=settings.vector_store_provider,
             session_factory=get_session_factory(),
+            qdrant_host=settings.qdrant_host,
+            qdrant_port=settings.qdrant_port,
+            qdrant_grpc_port=settings.qdrant_grpc_port,
+            qdrant_api_key=settings.qdrant_api_key or None,
+            qdrant_prefer_grpc=settings.qdrant_prefer_grpc,
+            qdrant_url=settings.qdrant_url or None,
             chroma_host=settings.chroma_host,
             chroma_port=settings.chroma_port,
         ),

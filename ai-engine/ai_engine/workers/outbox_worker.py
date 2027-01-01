@@ -288,6 +288,12 @@ async def run_worker_forever(settings: AIEngineSettings | None = None) -> None:
     vector_store = build_vector_store(
         provider=cfg.vector_store_provider,
         session_factory=session_factory,
+        qdrant_host=cfg.qdrant_host,
+        qdrant_port=cfg.qdrant_port,
+        qdrant_grpc_port=cfg.qdrant_grpc_port,
+        qdrant_api_key=cfg.qdrant_api_key or None,
+        qdrant_prefer_grpc=cfg.qdrant_prefer_grpc,
+        qdrant_url=cfg.qdrant_url or None,
         chroma_host=cfg.chroma_host,
         chroma_port=cfg.chroma_port,
     )

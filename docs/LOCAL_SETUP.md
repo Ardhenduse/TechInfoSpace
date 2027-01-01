@@ -10,7 +10,8 @@ This guide covers running **TechInfoSpace** locally on Windows/macOS/Linux using
 | :--- | :--- | :--- |
 | Python | 3.12+ (verified on 3.13) | FastAPI backend & AI engine |
 | Node.js & npm | Node 20+ / npm 10+ | Next.js frontend (`frontend/tech-info-space-web`) |
-| PostgreSQL | 16+ with DB `TechInfoSpaceDB` + `vector` extension | System of record, transactional outbox, and `pgvector` RAG store |
+| PostgreSQL | 16+ with DB `TechInfoSpaceDB` + `vector` extension | System of record, transactional outbox, and secondary `pgvector` RAG store |
+| Qdrant | Primary vector DB (`http://localhost:6333`, gRPC `6334`) | Primary dense vector store & semantic search (`VECTOR_STORE_PROVIDER=qdrant`) |
 | Ollama | Local server (`http://localhost:11434`) | `gemma4:latest` (LLM) & `embeddinggemma-2:latest` (embeddings) |
 | Docling Server | `hwdsl2/docling-server:latest` (`http://localhost:5001`) | HTTP PDF/DOCX/PPTX/XLSX/OCR document-to-Markdown parser |
 | Redis | Optional (`redis://localhost:6379/0`) | Optional distributed rate limiting & embedding cache (falls back to in-memory when `REDIS_URL` is empty) |
@@ -37,7 +38,8 @@ Key environment variables (defined in `.env.example` and `backend/app/core/confi
 - `OLLAMA_LLM_MODEL=gemma4:latest`
 - `OLLAMA_EMBED_MODEL=embeddinggemma-2:latest`
 - `REDIS_URL=` (optional; leave empty to use in-memory cache and rate limiting)
-- `VECTOR_STORE_PROVIDER=pgvector` (`pgvector` in `TechInfoSpaceDB` | `chroma`)
+- `VECTOR_STORE_PROVIDER=qdrant` (`qdrant` primary | `pgvector` secondary in `TechInfoSpaceDB` | `chroma` optional)
+- `QDRANT_HOST=localhost` / `QDRANT_PORT=6333` / `QDRANT_GRPC_PORT=6334` / `QDRANT_API_KEY=` / `QDRANT_PREFER_GRPC=false` / `QDRANT_URL=`
 - `DOCLING_BASE_URL=http://localhost:5001` (`hwdsl2/docling-server:latest`)
 - `CHROMA_HOST=localhost` / `CHROMA_PORT=8001` / `CHROMA_PERSIST_DIR=./infrastructure/chromadb/data` (only used when `VECTOR_STORE_PROVIDER=chroma`)
 - `STORAGE_ROOT=./storage`
@@ -124,7 +126,7 @@ Open `http://localhost:3000` in your browser. Backend Swagger docs are at `http:
 
 When running containers against host PostgreSQL (`TechInfoSpaceDB`) and host Ollama, `docker-compose.yml` defaults `DOCKER_POSTGRES_HOST` to `host.docker.internal` and `DOCKER_OLLAMA_BASE_URL` to `http://host.docker.internal:11434`.
 
-- **Core stack** (ChromaDB, Backend, Indexing Worker, Frontend; add `--profile redis` and set `REDIS_URL=redis://localhost:6379/0` / `DOCKER_REDIS_URL=redis://redis:6379/0` if enabling Redis):
+- **Core stack** (Qdrant, Docling, Backend, Indexing Worker, Frontend; add `--profile redis` and set `REDIS_URL=redis://localhost:6379/0` / `DOCKER_REDIS_URL=redis://redis:6379/0` if enabling Redis):
   ```powershell
   docker compose up -d --build
   ```

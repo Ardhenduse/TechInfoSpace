@@ -39,7 +39,7 @@ async def _check_http_dependency(url: str) -> DependencyHealth:
 
 @router.get("/health", response_model=HealthResponse)
 async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
-    """Report FastAPI, TechInfoSpaceDB, Redis, Ollama, and ChromaDB connectivity."""
+    """Report FastAPI, TechInfoSpaceDB, Redis, Ollama, and vector store connectivity."""
     settings = get_settings()
 
     try:
@@ -60,7 +60,19 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
             redis_health = DependencyHealth(status="unavailable", detail=str(exc))
 
     ollama_health = await _check_http_dependency(f"{settings.ollama_base_url.rstrip('/')}/api/tags")
-    if settings.vector_store_provider.strip().lower() == "pgvector":
+    provider = settings.vector_store_provider.strip().lower()
+    if provider == "qdrant":
+        qdrant_base = (
+            settings.qdrant_url.rstrip("/")
+            if settings.qdrant_url
+            else f"http://{settings.qdrant_host}:{settings.qdrant_port}"
+        )
+        probe = await _check_http_dependency(f"{qdrant_base}/readyz")
+        vector_health = DependencyHealth(
+            status=probe.status,
+            detail=probe.detail or "qdrant",
+        )
+    elif provider == "pgvector":
         try:
             ext = (
                 await db.execute(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'"))
@@ -72,8 +84,12 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthResponse:
         except Exception as exc:
             vector_health = DependencyHealth(status="unavailable", detail=str(exc))
     else:
-        vector_health = await _check_http_dependency(
+        probe = await _check_http_dependency(
             f"http://{settings.chroma_host}:{settings.chroma_port}/api/v1/heartbeat"
+        )
+        vector_health = DependencyHealth(
+            status=probe.status,
+            detail=probe.detail or "chromadb",
         )
 
     overall = "ok" if db_health.status == "ok" else "degraded"
@@ -166,6 +182,12 @@ async def trigger_blue_green_rebuild(
         vector_store=build_vector_store(
             provider=settings.vector_store_provider,
             session_factory=get_session_factory(),
+            qdrant_host=settings.qdrant_host,
+            qdrant_port=settings.qdrant_port,
+            qdrant_grpc_port=settings.qdrant_grpc_port,
+            qdrant_api_key=settings.qdrant_api_key or None,
+            qdrant_prefer_grpc=settings.qdrant_prefer_grpc,
+            qdrant_url=settings.qdrant_url or None,
             chroma_host=settings.chroma_host,
             chroma_port=settings.chroma_port,
         ),

@@ -4,18 +4,22 @@ import pytest
 from ai_engine.rag.ingestion.docling_client import DoclingHttpParser
 from ai_engine.rag.vector_store.factory import build_vector_store
 from ai_engine.rag.vector_store.pgvector_store import PgVectorStore
+from ai_engine.rag.vector_store.qdrant_store import QdrantVectorStore
 from app.database.models.outbox import OutboxEvent
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-def test_vector_store_factory_defaults_to_pgvector() -> None:
-    store = build_vector_store(
+def test_vector_store_factory_defaults_to_qdrant_and_supports_pgvector() -> None:
+    default_store = build_vector_store()
+    assert isinstance(default_store, QdrantVectorStore)
+
+    pg_store = build_vector_store(
         provider="pgvector",
         database_url="sqlite+aiosqlite:///:memory:",
     )
-    assert isinstance(store, PgVectorStore)
+    assert isinstance(pg_store, PgVectorStore)
 
 
 @pytest.mark.asyncio

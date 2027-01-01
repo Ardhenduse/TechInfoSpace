@@ -42,7 +42,13 @@ class AIEngineSettings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/TechInfoSpaceDB"
     redis_url: str = ""
-    vector_store_provider: str = "pgvector"
+    vector_store_provider: str = "qdrant"
+    qdrant_host: str = "localhost"
+    qdrant_port: int = 6333
+    qdrant_grpc_port: int = 6334
+    qdrant_api_key: str = ""
+    qdrant_prefer_grpc: bool = False
+    qdrant_url: str = ""
     chroma_host: str = "localhost"
     chroma_port: int = 8001
 
